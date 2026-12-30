@@ -39,6 +39,7 @@ A self-hosted, Gmail-inspired email client. Connect your existing email accounts
 - Cloud backup credentials **encrypted at rest**
 - Deleted message IDs tracked to prevent re-import after permanent deletion
 - Session-based authentication; sessions invalidated on logout
+- **Remember me** keeps you signed in until you have been away for 30 days, including across restarts and updates
 
 ---
 
@@ -122,6 +123,7 @@ LocalMail runs on plain HTTP. For secure access put it behind a reverse proxy - 
 |---|---|---|
 | `PORT` | `5000` | HTTP port the server listens on |
 | `ENCRYPTION_KEY` | Auto-generated | **64-character hex string** used for AES-256 encryption of emails and credentials. Generate with `openssl rand -hex 32`. Stored in `data/.encryption-key` if not provided via environment. |
+| `SESSION_SECRET` | Auto-generated | Signs the login cookies. Stored in `data/.session-secret` if not provided. Changing it signs everyone out. |
 | `ADMIN_USERNAME` | — | Username for the admin account created on first boot. Ignored if users already exist. |
 | `ADMIN_PASSWORD` | — | Password for the admin account created on first boot. Ignored if users already exist. |
 
@@ -135,6 +137,8 @@ Everything lives in the `data/` directory — no external database required:
 data/
   users.json                       # User accounts (bcrypt-hashed passwords)
   .encryption-key                  # Auto-generated key (if ENCRYPTION_KEY env not set)
+  .session-secret                  # Auto-generated login cookie secret (if SESSION_SECRET env not set)
+  sessions.json                    # Who is signed in; safe to delete, but everyone must sign in again
   users/<user-id>/
     storage.json                   # Accounts, labels, settings, email rules, backup config
     emails/<email-id>.json         # Encrypted email files (AES-256-CBC)
