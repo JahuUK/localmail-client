@@ -1,0 +1,23 @@
+# LocalMail stack for Portainer. Setup steps: deploy/README.md
+#
+# Edit this file on `main`. The publish workflow copies it to the `deploy`
+# branch with `latest` replaced by the exact version it just published, and
+# Portainer watches that branch.
+services:
+  localmail:
+    image: ghcr.io/jahuuk/localmail-app:${LOCALMAIL_TAG:-2026.12.30-ca7920a}
+    ports:
+      - "${LOCALMAIL_PORT:-5000}:5000"
+    volumes:
+      - localmail_data:/app/data
+    environment:
+      # Must be exactly the key your existing data was created with.
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:?Set ENCRYPTION_KEY to the value your current stack uses}
+    restart: unless-stopped
+
+volumes:
+  localmail_data:
+    # `external` makes the deploy stop with an error if the volume name is wrong,
+    # instead of quietly starting with an empty mailbox.
+    external: true
+    name: ${LOCALMAIL_VOLUME:?Set LOCALMAIL_VOLUME to the name of your existing data volume}
