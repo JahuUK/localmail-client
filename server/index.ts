@@ -1,8 +1,8 @@
 import express, { type Request, Response, NextFunction } from "express";
 import session from "express-session";
-import MemoryStore from "memorystore";
 import { registerRoutes, addLog } from "./routes";
 import { serveStatic } from "./static";
+import { REMEMBER_ME_MS, getSessionSecret, sessionStore } from "./sessionStore";
 import { createServer } from "http";
 
 const app = express();
@@ -35,16 +35,19 @@ app.use(
 );
 app.use(express.urlencoded({ extended: false, limit: "50mb" }));
 
-const MStore = MemoryStore(session);
-
 app.use(
   session({
-    secret: process.env.SESSION_SECRET || "localmail-secret-" + Math.random().toString(36).slice(2),
+    // Browsers share cookies between every port on the same host, so the default
+    // name ("connect.sid") gets overwritten by other Express apps on a home server.
+    name: "localmail.sid",
+    secret: getSessionSecret(),
     resave: false,
+    // Renew the cookie on each visit, so the 30 days count from the last use.
+    rolling: true,
     saveUninitialized: false,
-    store: new MStore({ checkPeriod: 86400000 }),
+    store: sessionStore,
     cookie: {
-      maxAge: 30 * 24 * 60 * 60 * 1000,
+      maxAge: REMEMBER_ME_MS,
       httpOnly: true,
       sameSite: "lax",
     },

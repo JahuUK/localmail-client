@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { Mail, LogIn, Loader2, ArrowLeft, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -13,13 +14,14 @@ export default function LoginPage({ onLogin, onBack, onAdminLogin }: {
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState("");
   const [isAdminMode, setIsAdminMode] = useState(false);
 
   const loginMutation = useMutation({
     mutationFn: async () => {
       const endpoint = isAdminMode ? "/api/auth/admin-login" : "/api/auth/login";
-      const res = await apiRequest("POST", endpoint, { username, password });
+      const res = await apiRequest("POST", endpoint, { username, password, rememberMe });
       return res.json();
     },
     onSuccess: (data: any) => {
@@ -96,6 +98,8 @@ export default function LoginPage({ onLogin, onBack, onAdminLogin }: {
                 value={username}
                 onChange={(e) => { setUsername(e.target.value); setError(""); }}
                 placeholder="Enter your username"
+                name="username"
+                autoComplete="username"
                 autoFocus
                 data-testid="input-login-username"
               />
@@ -108,8 +112,22 @@ export default function LoginPage({ onLogin, onBack, onAdminLogin }: {
                 value={password}
                 onChange={(e) => { setPassword(e.target.value); setError(""); }}
                 placeholder="Enter your password"
+                name="password"
+                autoComplete="current-password"
                 data-testid="input-login-password"
               />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="remember-me"
+                checked={rememberMe}
+                onCheckedChange={(checked) => setRememberMe(checked === true)}
+                data-testid="checkbox-remember-me"
+              />
+              <Label htmlFor="remember-me" className="text-xs text-[#5f6368] cursor-pointer">
+                Remember me for 30 days
+              </Label>
             </div>
 
             {error && (

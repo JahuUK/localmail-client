@@ -12,6 +12,7 @@ import { randomUUID } from "crypto";
 import multer from "multer";
 import { existsSync, mkdirSync, unlinkSync } from "fs";
 import rateLimit from "express-rate-limit";
+import { sessionStore } from "./sessionStore";
 
 // IP-based limiter for unauthenticated login endpoints — 10 attempts per 15 minutes
 const loginLimiter = rateLimit({
@@ -93,6 +94,18 @@ async function maybeSendVacationReply(
   } catch {
     // best-effort
   }
+}
+
+/** Starts a fresh session for the user. rememberMe=false lasts until the browser closes. */
+function startSession(req: Request, userId: string, rememberMe: boolean): Promise<void> {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((err) => {
+      if (err) return reject(err);
+      req.session.userId = userId;
+      if (!rememberMe) req.session.cookie.maxAge = null as any;
+      resolve();
+    });
+  });
 }
 
 function requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -549,7 +562,7 @@ export async function registerRoutes(
     if (newHash) {
       await globalStorage.updateUserPassword(user.id, newHash);
     }
-    req.session.userId = user.id;
+    await startSession(req, user.id, req.body.rememberMe !== false);
     addLog(user.id, "success", "Auth", `User "${user.username}" logged in successfully from ${ip}`);
     res.json({ id: user.id, username: user.username, displayName: user.displayName });
   });
@@ -582,7 +595,7 @@ export async function registerRoutes(
     if (newHash) {
       await globalStorage.updateUserPassword(user.id, newHash);
     }
-    req.session.userId = user.id;
+    await startSession(req, user.id, req.body.rememberMe !== false);
     addLog(user.id, "success", "Auth", `Admin "${user.username}" logged in successfully from ${ip}`);
     res.json({ id: user.id, username: user.username, displayName: user.displayName, isAdmin: true });
   });
@@ -620,6 +633,8 @@ export async function registerRoutes(
     const target = await globalStorage.getUser(req.params.id);
     const success = await globalStorage.resetUserPassword(req.params.id, password);
     if (!success) return res.status(404).json({ message: "User not found" });
+    // Logins now survive restarts, so a reset has to sign out the old ones itself.
+    sessionStore.destroyForUser(String(req.params.id), req.sessionID);
     addLog(req.session.userId!, "warn", "Admin", `Password reset for user "${target?.username || req.params.id}"`);
     res.json({ message: "Password reset successfully" });
   });
@@ -631,6 +646,7 @@ export async function registerRoutes(
     const target = await globalStorage.getUser(req.params.id);
     const success = await globalStorage.deleteUser(req.params.id);
     if (!success) return res.status(404).json({ message: "User not found" });
+    sessionStore.destroyForUser(String(req.params.id));
     addLog(req.session.userId!, "warn", "Admin", `User account "${target?.username || req.params.id}" deleted`);
     res.json({ message: "User deleted" });
   });
