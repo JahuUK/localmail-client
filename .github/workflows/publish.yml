@@ -1,0 +1,66 @@
+name: Publish image
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "readmescreenshots/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: jahuuk/localmail-app
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # to update the deploy branch
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: localmail:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check that it starts
+        run: deploy/smoke-test.sh localmail:test
+
+      # Everything below runs only for main, never for pull requests.
+      - name: Pick the version tag
+        if: github.ref == 'refs/heads/main'
+        run: echo "TAG=$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Sign in to Docker Hub
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          username: jahuuk
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish the tested image
+        if: github.ref == 'refs/heads/main'
+        run: |
+          for tag in "$TAG" latest; do
+            docker tag localmail:test "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+
+      # Runs last, so Portainer never sees a version that is not on Docker Hub.
+      - name: Point Portainer at the new version
+        if: github.ref == 'refs/heads/main'
+        run: deploy/update-deploy-branch.sh "$TAG"

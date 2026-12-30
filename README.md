@@ -92,6 +92,8 @@ docker compose up -d
 
 Data is stored in a Docker named volume (`localmail_data`) — fully self-contained inside Docker. All emails, settings, and account passwords survive updates and container restarts automatically.
 
+**Using Portainer?** See [deploy/README.md](deploy/README.md) for a stack that updates itself when a new version is published.
+
 ---
 
 ### Docker (Build from Source)
