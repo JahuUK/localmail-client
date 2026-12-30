@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: jahuuk/localmail-app
+  IMAGE: ghcr.io/jahuuk/localmail-app
+  DOCKERHUB_IMAGE: jahuuk/localmail-app
 
 jobs:
   image:
@@ -23,6 +24,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write # to update the deploy branch
+      packages: write # to publish to GitHub's container registry
+    env:
+      HAS_DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -34,6 +38,7 @@ jobs:
           context: .
           load: true
           tags: localmail:test
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -45,12 +50,13 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: echo "TAG=$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
-      - name: Sign in to Docker Hub
+      - name: Sign in to GitHub's container registry
         if: github.ref == 'refs/heads/main'
         uses: docker/login-action@v4
         with:
-          username: jahuuk
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Publish the tested image
         if: github.ref == 'refs/heads/main'
@@ -60,7 +66,24 @@ jobs:
             docker push "$IMAGE:$tag"
           done
 
-      # Runs last, so Portainer never sees a version that is not on Docker Hub.
+      # Runs after publishing, so Portainer never sees a version it cannot pull.
       - name: Point Portainer at the new version
         if: github.ref == 'refs/heads/main'
         run: deploy/update-deploy-branch.sh "$TAG"
+
+      # Optional copy for people who use the Docker Hub image. Portainer does not
+      # depend on it. Skipped until the DOCKERHUB_TOKEN secret is added.
+      - name: Sign in to Docker Hub
+        if: github.ref == 'refs/heads/main' && env.HAS_DOCKERHUB_TOKEN == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: jahuuk
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Copy to Docker Hub
+        if: github.ref == 'refs/heads/main' && env.HAS_DOCKERHUB_TOKEN == 'true'
+        run: |
+          for tag in "$TAG" latest; do
+            docker tag localmail:test "$DOCKERHUB_IMAGE:$tag"
+            docker push "$DOCKERHUB_IMAGE:$tag"
+          done
