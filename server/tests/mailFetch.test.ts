@@ -1,0 +1,168 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "crypto";
+import { Worker } from "worker_threads";
+import type { MailAccount } from "@shared/schema";
+import { fetchImapEmails, fetchPop3Emails, testIncomingConnection } from "../mail";
+import { parseEmailInWorker } from "../workerPool";
+import { message, startImap, startPop3 } from "./fakeServers";
+
+const QUICK = { inactivityTimeoutMs: 300 };
+
+function account(protocol: "pop3" | "imap", port: number): MailAccount {
+  return {
+    id: randomUUID(), name: "Dummy", email: "dummy@example.test", protocol,
+    host: "127.0.0.1", port, username: "dummy", password: "dummy", tls: false, lastFetched: null,
+  } as MailAccount;
+}
+
+const subjects = (r: { messages: { email: { subject: string } }[] }) => r.messages.map(m => m.email.subject);
+
+test("POP3: downloads new messages once", async t => {
+  const server = await startPop3([message(1), message(2)]);
+  t.after(server.close);
+  const acct = account("pop3", server.port);
+  assert.deepEqual(subjects(await fetchPop3Emails(acct, undefined, QUICK)), ["Message 1", "Message 2"]);
+  assert.deepEqual(subjects(await fetchPop3Emails(acct, undefined, QUICK)), []);
+  assert.deepEqual(server.retrieved, [1, 2]);
+});
+
+test("POP3: an empty mailbox is not an error", async t => {
+  const server = await startPop3([]);
+  t.after(server.close);
+  assert.deepEqual(await fetchPop3Emails(account("pop3", server.port), undefined, QUICK),
+    { messages: [], interrupted: undefined });
+});
+
+for (const stage of ["CONNECT", "USER", "PASS", "UIDL", "RETR"]) {
+  test(`POP3: a server that goes silent at ${stage} times out, and the next check works`, async t => {
+    const server = await startPop3([message(1)]);
+    t.after(server.close);
+    const acct = account("pop3", server.port);
+    server.onCommand = line => line.startsWith(stage);
+    await assert.rejects(fetchPop3Emails(acct, undefined, QUICK), /stopped responding/);
+    server.onCommand = undefined;
+    assert.deepEqual(subjects(await fetchPop3Emails(acct, undefined, QUICK)), ["Message 1"]);
+  });
+}
+
+test("POP3: a server that closes mid-command is reported", async t => {
+  const server = await startPop3([message(1)]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => line.startsWith("RETR") && (socket.end(), true);
+  await assert.rejects(fetchPop3Emails(account("pop3", server.port), undefined, QUICK), /closed the connection/);
+});
+
+test("POP3: a connection reset mid-message is reported and does not crash the process", async t => {
+  const server = await startPop3([message(1)]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => {
+    if (!line.startsWith("RETR")) return false;
+    socket.write("+OK\r\nFrom: partial");
+    setTimeout(() => socket.resetAndDestroy(), 30);
+    return true;
+  };
+  await assert.rejects(fetchPop3Emails(account("pop3", server.port), undefined, QUICK), /ECONNRESET/);
+});
+
+test("POP3: a failure part-way keeps what arrived and retries the rest", async t => {
+  const server = await startPop3([message(1), message(2), message(3)]);
+  t.after(server.close);
+  const acct = account("pop3", server.port);
+  server.onCommand = line => line === "RETR 2";
+  const first = await fetchPop3Emails(acct, undefined, QUICK);
+  assert.deepEqual(subjects(first), ["Message 1"]);
+  assert.match(first.interrupted!, /stopped responding/);
+  server.onCommand = undefined;
+  assert.deepEqual(subjects(await fetchPop3Emails(acct, undefined, QUICK)), ["Message 2", "Message 3"]);
+});
+
+test("POP3: a session that trickles forever hits the overall limit", async t => {
+  const server = await startPop3([message(1)]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => {
+    if (!line.startsWith("RETR")) return false;
+    socket.write("+OK\r\n");
+    const timer = setInterval(() => socket.write("x"), 50);
+    socket.on("close", () => clearInterval(timer));
+    return true;
+  };
+  await assert.rejects(
+    fetchPop3Emails(account("pop3", server.port), undefined, { ...QUICK, sessionTimeoutMs: 800 }), /exceeded/);
+});
+
+test("POP3: the end of a message is found wherever the packets split", async t => {
+  // "end.\r\n" checks that a line ending in a dot is not taken for the terminator.
+  const source = message(1, "first end.\r\nsecond line");
+  const reply = `${source}\r\n.\r\n`;
+  const cuts = [1, 2, 3, 4, 5].map(n => reply.length - n);
+  cuts.push(reply.indexOf("end.\r\n") + 3);
+  await Promise.all(cuts.map(async cut => {
+    const server = await startPop3([source]);
+    t.after(server.close);
+    server.onCommand = (line, socket) => {
+      if (!line.startsWith("RETR")) return false;
+      socket.write(`+OK\r\n${reply.slice(0, cut)}`);
+      // The dot case needs ".\r\n" to arrive as a packet of its own.
+      const rest = reply.slice(cut);
+      const parts = rest.startsWith(".\r\nsecond") ? [rest.slice(0, 3), rest.slice(3)] : [rest];
+      parts.forEach((part, i) => setTimeout(() => socket.write(part), 40 * (i + 1)));
+      return true;
+    };
+    const { messages, interrupted } = await fetchPop3Emails(account("pop3", server.port), undefined, { inactivityTimeoutMs: 2000 });
+    assert.equal(interrupted, undefined, `cut at ${cut}`);
+    assert.match(messages[0].email.body, /first end\.\r?\nsecond line/, `cut at ${cut}`);
+  }));
+});
+
+test("POP3: a rejected password is reported as the server worded it", async t => {
+  const server = await startPop3([]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => line.startsWith("PASS") && (socket.write("-ERR bad login\r\n"), true);
+  await assert.rejects(fetchPop3Emails(account("pop3", server.port), undefined, QUICK), /bad login/);
+});
+
+test("POP3: falls back to LIST when UIDL is not supported", async t => {
+  const server = await startPop3([message(1)]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => line.startsWith("UIDL") && (socket.write("-ERR unknown\r\n"), true);
+  assert.deepEqual(subjects(await fetchPop3Emails(account("pop3", server.port), undefined, QUICK)), ["Message 1"]);
+});
+
+test("POP3: the connection test still counts messages", async t => {
+  const server = await startPop3([message(1), message(2)]);
+  t.after(server.close);
+  const result = await testIncomingConnection(account("pop3", server.port) as any);
+  assert.deepEqual(result, { success: true, message: "POP3 connection successful. 2 message(s) on server." });
+});
+
+test("IMAP: downloads messages", async t => {
+  const server = await startImap();
+  t.after(server.close);
+  const messages = await fetchImapEmails(account("imap", server.port));
+  assert.deepEqual(subjects({ messages }), ["Message 1"]);
+});
+
+for (const [name, drop] of [
+  ["reset", (s: import("net").Socket) => { s.resetAndDestroy(); }],
+  ["closed", (s: import("net").Socket) => { s.end(); }],
+] as const) {
+  test(`IMAP: a connection ${name} during a fetch is reported and does not crash the process`, async t => {
+    const server = await startImap(drop);
+    t.after(server.close);
+    await assert.rejects(fetchImapEmails(account("imap", server.port)));
+  });
+}
+
+test("Parser: a worker that dies fails its message, and the next one parses", async () => {
+  const original = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function () { this.terminate(); };
+  try {
+    await assert.rejects(parseEmailInWorker(Buffer.from(message(1))), /stopped unexpectedly/);
+  } finally {
+    Worker.prototype.postMessage = original;
+  }
+  for (const n of [1, 2]) {
+    assert.equal((await parseEmailInWorker(Buffer.from(message(n)))).email.subject, `Message ${n}`);
+  }
+});

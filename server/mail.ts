@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, writeFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { parseEmailInWorker } from "./workerPool.js";
+import { Pop3Client } from "./pop3Client.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -19,6 +20,12 @@ export interface ParsedAttachment {
 export interface ParsedEmailResult {
   email: InsertEmail;
   rawAttachments: ParsedAttachment[];
+}
+
+export interface FetchResult {
+  messages: ParsedEmailResult[];
+  /** Set when the connection failed part-way; the rest is retried next time. */
+  interrupted?: string;
 }
 
 export function saveAttachmentsToDisk(emailId: string, attachments: ParsedAttachment[], baseDir?: string): void {
@@ -70,32 +77,52 @@ async function testPop3Connection(config: {
   password: string;
   tls: boolean;
 }): Promise<{ success: boolean; message: string }> {
-  const Pop3 = (await import("node-pop3")).default;
-
-  const pop3 = new Pop3({
+  const pop3 = new Pop3Client({
     host: config.host,
     port: config.port,
     tls: config.tls,
     user: config.username,
     password: config.password,
-    timeout: 60000,
   });
 
   try {
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`Connection timed out after 60s — check hostname, port, and TLS settings`)), 60000)
-    );
-    const connectPromise = (async () => {
-      const list = await pop3.LIST();
-      const count = Array.isArray(list) ? list.length : 0;
-      await pop3.QUIT();
-      return { success: true, message: `POP3 connection successful. ${count} message(s) on server.` };
-    })();
-    return await Promise.race([connectPromise, timeoutPromise]);
-  } catch (err: any) {
+    await pop3.login();
+    const list = await pop3.LIST();
+    const count = Array.isArray(list) ? list.length : 0;
     try { await pop3.QUIT(); } catch {}
+    return { success: true, message: `POP3 connection successful. ${count} message(s) on server.` };
+  } catch (err: any) {
     return { success: false, message: `POP3 connection failed: ${err.message}` };
+  } finally {
+    pop3.close();
   }
+}
+
+/**
+ * ImapFlow client for one-off work. The error listener matters: a connection
+ * that drops emits 'error', and without a listener that kills the process. The
+ * failure still reaches the caller, because the pending command rejects.
+ */
+async function createImapClient(config: {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  tls: boolean;
+}) {
+  const { ImapFlow } = await import("imapflow");
+  const client = new ImapFlow({
+    host: config.host,
+    port: config.port,
+    secure: config.tls,
+    auth: { user: config.username, pass: config.password },
+    logger: false,
+    socketTimeout: 60_000,
+  });
+  client.on("error", (err: Error) => {
+    console.warn(`[IMAP] Connection error for ${config.username}: ${err.message}`);
+  });
+  return client;
 }
 
 async function testImapConnection(config: {
@@ -105,18 +132,7 @@ async function testImapConnection(config: {
   password: string;
   tls: boolean;
 }): Promise<{ success: boolean; message: string }> {
-  const { ImapFlow } = await import("imapflow");
-
-  const client = new ImapFlow({
-    host: config.host,
-    port: config.port,
-    secure: config.tls,
-    auth: {
-      user: config.username,
-      pass: config.password,
-    },
-    logger: false,
-  });
+  const client = await createImapClient(config);
 
   try {
     await client.connect();
@@ -159,45 +175,57 @@ export async function testSmtpConnection(config: {
 // the messageId dedup in the route handler catches any that slip through after restart).
 const seenPop3Uids = new Map<string, Set<string>>();
 
-export async function fetchPop3Emails(account: MailAccount, knownIds?: Set<string>): Promise<ParsedEmailResult[]> {
-  const Pop3 = (await import("node-pop3")).default;
-
-  const pop3 = new Pop3({
+export async function fetchPop3Emails(
+  account: MailAccount,
+  knownIds?: Set<string>,
+  timeouts: { inactivityTimeoutMs?: number; sessionTimeoutMs?: number } = {},
+): Promise<FetchResult> {
+  const pop3 = new Pop3Client({
     host: account.host,
     port: account.port,
     tls: account.tls,
     user: account.username,
     password: account.password,
+    ...timeouts,
   });
 
-  const results: ParsedEmailResult[] = [];
+  const messages: ParsedEmailResult[] = [];
   const seen = seenPop3Uids.get(account.id) ?? new Set<string>();
+  seenPop3Uids.set(account.id, seen);
 
   try {
+    await pop3.login();
+
     // Use UIDL to get server-assigned unique IDs so we only download genuinely
     // new messages rather than re-fetching the same 20 every cycle.
-    let newMsgNums: number[] = [];
+    let pending: { num: number; uid?: string }[];
     try {
-      const uidl = await (pop3 as any).UIDL() as [string, string][];
+      const uidl = await pop3.UIDL() as [string, string][];
       const allEntries = Array.isArray(uidl) ? uidl : [];
       // Only process the most recent 50; ignore ancient ones beyond that window.
-      const window = allEntries.slice(-50);
-      newMsgNums = window
+      pending = allEntries.slice(-50)
         .filter(([, uid]) => !seen.has(uid))
-        .map(([num]) => Number(num));
-      // Mark all windowed UIDs as seen whether or not we download them,
-      // so re-appearing duplicates are skipped on the next cycle.
-      window.forEach(([, uid]) => seen.add(uid));
+        .map(([num, uid]) => ({ num: Number(num), uid }));
     } catch {
       // UIDL not supported — fall back to last 20 messages (original behaviour).
       const list = await pop3.LIST();
-      const messages = Array.isArray(list) ? list : [];
-      newMsgNums = messages.slice(-20).map(msg => Number(Array.isArray(msg) ? msg[0] : msg));
+      const entries = Array.isArray(list) ? list : [];
+      pending = entries.slice(-20).map(msg => ({ num: Number(Array.isArray(msg) ? msg[0] : msg) }));
     }
 
-    for (const msgNum of newMsgNums) {
+    for (const { num, uid } of pending) {
+      let raw: unknown;
       try {
-        const raw: unknown = await pop3.RETR(msgNum);
+        raw = await pop3.RETR(num);
+      } catch {
+        if (pop3.failure) break;
+        continue; // the server refused this one message
+      }
+      // Only now is it safe to skip this message next time. Marking it before
+      // the download would lose it if the connection failed.
+      if (uid) seen.add(uid);
+
+      try {
         const rawSource: Buffer = Buffer.isBuffer(raw)
           ? raw
           : Array.isArray(raw)
@@ -208,36 +236,29 @@ export async function fetchPop3Emails(account: MailAccount, knownIds?: Set<strin
         if (!parsed) continue;
         // Skip if already known by RFC 2822 Message-ID (e.g. after a restart).
         if (parsed.email.messageId && knownIds?.has(parsed.email.messageId)) continue;
-        results.push(parsed);
+        messages.push(parsed);
 
         if (account.deleteOnFetch) {
-          try { await (pop3 as any).DELE(msgNum); } catch {}
+          try { await pop3.DELE(num); } catch {}
         }
       } catch {
         continue;
       }
     }
-  } finally {
-    seenPop3Uids.set(account.id, seen);
-    try { await pop3.QUIT(); } catch {}
-  }
 
-  return results;
+    const interrupted = pop3.failure?.message;
+    if (interrupted && messages.length === 0) throw pop3.failure;
+    if (!interrupted) {
+      try { await pop3.QUIT(); } catch {}
+    }
+    return { messages, interrupted };
+  } finally {
+    pop3.close();
+  }
 }
 
 export async function fetchImapEmails(account: MailAccount, knownIds?: Set<string>): Promise<ParsedEmailResult[]> {
-  const { ImapFlow } = await import("imapflow");
-
-  const client = new ImapFlow({
-    host: account.host,
-    port: account.port,
-    secure: account.tls,
-    auth: {
-      user: account.username,
-      pass: account.password,
-    },
-    logger: false,
-  });
+  const client = await createImapClient(account);
 
   const results: ParsedEmailResult[] = [];
 
@@ -330,14 +351,7 @@ async function repairFetchImap(
   account: MailAccount,
   messageIds: string[],
 ): Promise<ParsedEmailResult[]> {
-  const { ImapFlow } = await import("imapflow");
-  const client = new ImapFlow({
-    host: account.host,
-    port: account.port,
-    secure: account.tls,
-    auth: { user: account.username, pass: account.password },
-    logger: false,
-  });
+  const client = await createImapClient(account);
 
   const results: ParsedEmailResult[] = [];
   try {
@@ -378,8 +392,7 @@ async function repairFetchPop3(
   account: MailAccount,
   targetIds: Set<string>,
 ): Promise<ParsedEmailResult[]> {
-  const Pop3 = (await import("node-pop3")).default;
-  const pop3 = new Pop3({
+  const pop3 = new Pop3Client({
     host: account.host,
     port: account.port,
     tls: account.tls,
@@ -389,6 +402,7 @@ async function repairFetchPop3(
 
   const results: ParsedEmailResult[] = [];
   try {
+    await pop3.login();
     const list = await pop3.LIST();
     const messages = Array.isArray(list) ? list : [];
 
@@ -407,18 +421,22 @@ async function repairFetchPop3(
         if (parsed?.email.messageId && targetIds.has(parsed.email.messageId)) {
           results.push(parsed);
         }
-      } catch { continue; }
+      } catch {
+        if (pop3.failure) throw pop3.failure;
+        continue;
+      }
     }
-  } finally {
     try { await pop3.QUIT(); } catch {}
+  } finally {
+    pop3.close();
   }
   return results;
 }
 
-export async function fetchEmails(account: MailAccount, knownIds?: Set<string>): Promise<ParsedEmailResult[]> {
+export async function fetchEmails(account: MailAccount, knownIds?: Set<string>): Promise<FetchResult> {
   const protocol = account.protocol || "pop3";
   if (protocol === "imap") {
-    return fetchImapEmails(account, knownIds);
+    return { messages: await fetchImapEmails(account, knownIds) };
   }
   return fetchPop3Emails(account, knownIds);
 }

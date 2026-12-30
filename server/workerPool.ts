@@ -143,29 +143,43 @@ parentPort.on('message', async ({ id, buffer }) => {
 
 // Shared pending-job map — keyed by unique job ID so any worker can resolve any job.
 const pending = new Map<string, {
+  worker: Worker;
   resolve: (v: WorkerParseResult) => void;
   reject: (e: Error) => void;
 }>();
 
-let _pool: Worker[] | null = null;
+const POOL_SIZE = 2;
+/** A message that takes longer than this to parse is given up on. */
+const PARSE_TIMEOUT_MS = 2 * 60_000;
+
+const pool: (Worker | undefined)[] = new Array(POOL_SIZE).fill(undefined);
 let _rr = 0;
 
-function getPool(): Worker[] {
-  if (_pool) return _pool;
-  _pool = Array.from({ length: 2 }, () => {
-    const w = new Worker(WORKER_CODE, { eval: true });
-    w.on("message", (msg: { id: string; result?: WorkerParseResult; error?: string }) => {
-      const job = pending.get(msg.id);
-      if (!job) return;
-      pending.delete(msg.id);
-      if (msg.error) job.reject(new Error(msg.error));
-      else if (msg.result) job.resolve(msg.result);
-      else job.reject(new Error("Worker returned empty result"));
-    });
-    w.on("error", (err) => console.error("[email-worker] crashed:", err.message));
-    return w;
+function getWorker(slot: number): Worker {
+  const existing = pool[slot];
+  if (existing) return existing;
+  const w = new Worker(WORKER_CODE, { eval: true });
+  pool[slot] = w;
+  w.on("message", (msg: { id: string; result?: WorkerParseResult; error?: string }) => {
+    const job = pending.get(msg.id);
+    if (!job) return;
+    pending.delete(msg.id);
+    if (msg.error) job.reject(new Error(msg.error));
+    else if (msg.result) job.resolve(msg.result);
+    else job.reject(new Error("Worker returned empty result"));
   });
-  return _pool;
+  w.on("error", (err) => console.error("[email-worker] crashed:", err.message));
+  // A dead worker never answers, so fail its jobs and let the next parse start
+  // a new one. Otherwise the fetch waiting on it would never finish.
+  w.on("exit", () => {
+    if (pool[slot] === w) pool[slot] = undefined;
+    pending.forEach((job, id) => {
+      if (job.worker !== w) return;
+      pending.delete(id);
+      job.reject(new Error("Email parser stopped unexpectedly"));
+    });
+  });
+  return w;
 }
 
 /**
@@ -173,14 +187,15 @@ function getPool(): Worker[] {
  * Returns a fully-structured result; attachment content is zero-copy transferred.
  */
 export function parseEmailInWorker(buffer: Buffer): Promise<WorkerParseResult> {
-  return new Promise((resolve, reject) => {
-    const pool = getPool();
+  const worker = getWorker(_rr++ % POOL_SIZE);
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<WorkerParseResult>((resolve, reject) => {
     const id = randomUUID();
-    pending.set(id, { resolve, reject });
-    const worker = pool[_rr++ % pool.length];
+    pending.set(id, { worker, resolve, reject });
+    timer = setTimeout(() => { worker.terminate(); }, PARSE_TIMEOUT_MS);
     // new Uint8Array(buffer).buffer copies the data into an owned ArrayBuffer
     // that can be transferred to the worker thread without copying on the wire.
     const ab = new Uint8Array(buffer).buffer;
     worker.postMessage({ id, buffer: ab }, [ab]);
-  });
+  }).finally(() => clearTimeout(timer));
 }
