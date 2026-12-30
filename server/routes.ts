@@ -173,7 +173,8 @@ function detectAndBlockTrackingPixels(html: string): { html: string; count: numb
 
 export { addLog, userLogs };
 
-const runningFetches = new Set<string>();
+// Accounts being fetched right now, by `${userId}:${accountId}`, with the start time.
+const runningFetches = new Map<string, number>();
 
 /**
  * Run a single fetch cycle for one account — shared by auto-fetch timers and
@@ -185,20 +186,30 @@ async function runFetchCycle(
   logPrefix: string,
 ): Promise<void> {
   const key = `${userId}:${accountId}`;
-  if (runningFetches.has(key)) return; // previous fetch still in progress
-  runningFetches.add(key);
+  const runningSince = runningFetches.get(key);
+  if (runningSince === undefined) runningFetches.set(key, Date.now());
+  let accountName = accountId;
   try {
     const storage = globalStorage.getUserStorage(userId);
     const account = await storage.getAccount(accountId);
     if (!account) return;
+    accountName = account.email;
+    if (runningSince !== undefined) {
+      const seconds = Math.round((Date.now() - runningSince) / 1000);
+      addLog(userId, "warn", logPrefix, `Skipped ${account.email}: a check that started ${seconds}s ago is still running`);
+      return;
+    }
 
     const proto = (account.protocol || "pop3").toUpperCase();
     addLog(userId, "info", logPrefix, `Fetching emails for ${account.email} via ${proto}...`);
     const startTime = Date.now();
     const knownIds = storage.getKnownMessageIds();
-    const results = await fetchEmails(account, knownIds);
+    const { messages: results, interrupted } = await fetchEmails(account, knownIds);
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     addLog(userId, "info", logPrefix, `${proto} server returned ${results.length} message(s) for ${account.email} in ${elapsed}s`);
+    if (interrupted) {
+      addLog(userId, "warn", logPrefix, `Connection failed part-way for ${account.email}: ${interrupted}. The remaining messages will be retried on the next check.`);
+    }
 
     const allAccounts = await storage.getAccounts();
     let imported = 0;
@@ -253,10 +264,10 @@ async function runFetchCycle(
       addLog(userId, "info", logPrefix, `No new emails for ${account.email}${skipMsg}`);
     }
   } catch (err: any) {
-    addLog(userId, "error", logPrefix, `Error: ${err.message}`);
+    addLog(userId, "error", logPrefix, `Error for ${accountName}: ${err.message}`);
     console.error(`[${logPrefix}] Error for ${userId}:${accountId}: ${err.message}`);
   } finally {
-    runningFetches.delete(key);
+    if (runningSince === undefined) runningFetches.delete(key);
   }
 }
 
@@ -396,14 +407,27 @@ async function runManualFetchJob(
 ): Promise<void> {
   const job = fetchJobs.get(jobId);
   if (!job) return;
+  const key = `${userId}:${account.id}`;
+  if (runningFetches.has(key)) {
+    // Two checks at once would import the same new messages twice.
+    addLog(userId, "info", "Manual fetch", `${account.email} is already being checked`);
+    job.status = "done";
+    job.message = `${account.email} is already being checked`;
+    job.count = 0;
+    return;
+  }
+  runningFetches.set(key, Date.now());
   const proto = (account.protocol || "pop3").toUpperCase();
   addLog(userId, "info", "Manual fetch", `Fetching emails for ${account.email} via ${proto}...`);
   try {
     const startTime = Date.now();
     const knownIds = storage.getKnownMessageIds();
-    const results = await fetchEmails(account, knownIds);
+    const { messages: results, interrupted } = await fetchEmails(account, knownIds);
     const fetchElapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     addLog(userId, "info", "Manual fetch", `${proto} server returned ${results.length} message(s) for ${account.email} in ${fetchElapsed}s`);
+    if (interrupted) {
+      addLog(userId, "warn", "Manual fetch", `Connection failed part-way for ${account.email}: ${interrupted}. The remaining messages will be retried on the next check.`);
+    }
     const allAccounts = await storage.getAccounts();
     let imported = 0;
     let duplicates = 0;
@@ -446,12 +470,15 @@ async function runManualFetchJob(
     const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
     addLog(userId, "success", "Manual fetch", `${imported} new emails fetched for ${account.email} via ${proto}${skipMsg}`);
     job.status = "done";
-    job.message = `Fetched ${imported} new emails via ${proto}${skipMsg}`;
+    job.message = `Fetched ${imported} new emails via ${proto}${skipMsg}`
+      + (interrupted ? ". The connection dropped, so the rest will be retried" : "");
     job.count = imported;
   } catch (err: any) {
     addLog(userId, "error", "Manual fetch", `${proto} fetch failed for ${account.email}: ${err.message}`);
     job.status = "error";
     job.message = `${proto} fetch failed: ${err.message}`;
+  } finally {
+    runningFetches.delete(key);
   }
 }
 

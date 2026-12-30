@@ -1,0 +1,103 @@
+import net from "net";
+
+/** Minimal mail servers with switchable faults. No real accounts are involved. */
+
+export interface FakePop3 {
+  port: number;
+  sessions: number;
+  retrieved: number[];
+  /** Return true to take over the reply to a command. */
+  onCommand?: (line: string, socket: net.Socket) => boolean;
+  close: () => Promise<void>;
+}
+
+export function message(n: number, body = `Body ${n}`): string {
+  return [
+    `From: Sender <sender@example.test>`,
+    `To: Dummy <dummy@example.test>`,
+    `Subject: Message ${n}`,
+    `Message-ID: <m${n}@example.test>`,
+    `Date: Tue, 29 Dec 2026 10:00:0${n % 10} +0000`,
+    ``,
+    body,
+  ].join("\r\n");
+}
+
+function listen(server: net.Server, sockets: Set<net.Socket>) {
+  server.on("connection", s => {
+    sockets.add(s);
+    s.on("error", () => {});
+    s.on("close", () => sockets.delete(s));
+  });
+  return new Promise<number>(resolve =>
+    server.listen(0, "127.0.0.1", () => resolve((server.address() as net.AddressInfo).port)));
+}
+
+function closer(server: net.Server, sockets: Set<net.Socket>) {
+  return () => new Promise<void>(resolve => {
+    sockets.forEach(s => s.destroy());
+    server.close(() => resolve());
+  });
+}
+
+export async function startPop3(messages: string[]): Promise<FakePop3> {
+  const sockets = new Set<net.Socket>();
+  const fake: FakePop3 = { port: 0, sessions: 0, retrieved: [], close: async () => {} };
+  const server = net.createServer(socket => {
+    fake.sessions++;
+    socket.setNoDelay(true);
+    if (fake.onCommand?.("CONNECT", socket)) return;
+    socket.write("+OK ready\r\n");
+    socket.on("data", data => {
+      for (const line of data.toString().split("\r\n").filter(Boolean)) {
+        if (fake.onCommand?.(line, socket)) continue;
+        const [cmd, arg] = line.split(" ");
+        if (cmd === "UIDL") {
+          socket.write(`+OK\r\n${messages.map((_, i) => `${i + 1} uid${i + 1}\r\n`).join("")}.\r\n`);
+        } else if (cmd === "LIST") {
+          socket.write(`+OK\r\n${messages.map((m, i) => `${i + 1} ${m.length}\r\n`).join("")}.\r\n`);
+        } else if (cmd === "RETR") {
+          fake.retrieved.push(Number(arg));
+          socket.write(`+OK\r\n${messages[Number(arg) - 1]}\r\n.\r\n`);
+        } else if (cmd === "QUIT") {
+          socket.end("+OK bye\r\n");
+        } else {
+          socket.write("+OK\r\n");
+        }
+      }
+    });
+  });
+  fake.port = await listen(server, sockets);
+  fake.close = closer(server, sockets);
+  return fake;
+}
+
+/**
+ * IMAP server holding one message. `onFetch` decides what happens when the
+ * client asks for messages; by default the message is delivered.
+ */
+export async function startImap(onFetch?: (socket: net.Socket) => void) {
+  const sockets = new Set<net.Socket>();
+  const raw = message(1);
+  const server = net.createServer(socket => {
+    socket.write("* OK [CAPABILITY IMAP4rev1] ready\r\n");
+    socket.on("data", data => {
+      for (const line of data.toString().split("\r\n").filter(Boolean)) {
+        const [tag, cmd] = line.split(" ");
+        const upper = (cmd || "").toUpperCase();
+        if (upper === "CAPABILITY") socket.write("* CAPABILITY IMAP4rev1\r\n");
+        if (upper === "LIST") socket.write('* LIST (\\HasNoChildren) "/" INBOX\r\n');
+        if (upper === "SELECT") socket.write("* FLAGS (\\Seen)\r\n* 1 EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n");
+        if (upper === "STATUS") socket.write("* STATUS INBOX (MESSAGES 1)\r\n");
+        if (upper === "FETCH") {
+          if (onFetch) { onFetch(socket); return; }
+          socket.write(`* 1 FETCH (UID 1 BODY[] {${raw.length}}\r\n${raw})\r\n`);
+        }
+        if (upper === "LOGOUT") { socket.end(`* BYE\r\n${tag} OK done\r\n`); return; }
+        socket.write(`${tag} OK done\r\n`);
+      }
+    });
+  });
+  const port = await listen(server, sockets);
+  return { port, close: closer(server, sockets) };
+}
