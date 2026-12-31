@@ -11,6 +11,7 @@ A self-hosted, Gmail-inspired email client. Connect your existing email accounts
 ## Features
 
 - **Multi-account** — Connect unlimited POP3/IMAP/SMTP accounts (Gmail, Outlook, ProtonMail Bridge, self-hosted, etc.)
+- **Signatures** — A default signature, plus an optional one per account that follows the From address
 - **Gmail-style UI** — Folders, labels, starring, multi-select, bulk actions, drag-and-drop, dark mode
 - **Rich HTML emails** — Safely rendered HTML with inline images, plus plain text toggle
 - **Compose** — Rich text editor with CC/BCC, attachments, image paste, contact autocomplete, and auto-save drafts
