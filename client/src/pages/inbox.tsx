@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import ReactDOM from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -31,7 +31,7 @@ import { EmailView } from "@/components/mail/email-view";
 import { CreateLabelButton } from "@/components/mail/label-controls";
 import { ThreadView } from "@/components/mail/thread-view";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
-import { type ComposeDefaults, FOLDERS, type ComposeAttachment } from "@/lib/mail";
+import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread } from "@/lib/mail";
 
 /** How many of the newest inbox messages are watched for new-mail notifications */
 const NOTIFY_WINDOW = 50;
@@ -112,6 +112,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const isFiltering = !!(debouncedSearch || filterHasAttachment || filterUnread || filterStarred || filterDateRange || filterSearchBody || debouncedFrom);
 
   const perPage = settings?.emailsPerPage || 20;
+  const conversationView = settings?.conversationView !== false && activeFolder !== "drafts";
 
   const queryKey = (() => {
     const p = new URLSearchParams();
@@ -133,6 +134,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       // Server-side pagination — only applies when not filtering (search handles its own results)
       p.set("page", String(currentPage));
       p.set("limit", String(perPage));
+      if (conversationView) p.set("byThread", "1");
     }
     return `/api/emails?${p.toString()}`;
   })();
@@ -216,6 +218,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
 
   const totalPages = Math.max(1, Math.ceil(serverTotal / perPage));
   const emails = allEmails;
+  const threads = useMemo(
+    () => conversationView ? groupByThread(allEmails) : allEmails.map(e => [e]),
+    [emailsQuery.data, conversationView],
+  );
+  const selectedThreadCount = threads.filter(t => t.some(e => selectedEmailIds.has(e.id))).length;
 
   // The open message can drop out of the list behind it, for example when reading it
   // removes it from an "Unread only" search. Keep it open until it is closed.
@@ -294,9 +301,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   }, [inboxUnread]);
 
   const starMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await apiRequest("PATCH", `/api/emails/${id}/star`);
-      return res.json();
+    mutationFn: async (ids: string[]) => {
+      await Promise.all(ids.map(id => apiRequest("PATCH", `/api/emails/${id}/star`)));
     },
     onSuccess: () => queryClient.invalidateQueries(),
     onError: (err: Error) => toast({ title: "Failed to update star", description: err.message, variant: "destructive" }),
@@ -360,6 +366,15 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     onError: (err: Error) => toast({ title: "That didn't work", description: err.message, variant: "destructive" }),
   });
 
+  /** Files messages from the list or an open conversation, leaving the replies in Sent where they are. */
+  const moveEmails = (ids: string[], folder: string) => {
+    if (folder === "trash") { deleteEmails(ids); return; }
+    const known = new Map([...allEmails, ...(threadEmails || [])].map(e => [e.id, e]));
+    const chosen = ids.map(id => known.get(id)).filter((e): e is Email => !!e);
+    const moving = conversationView ? groupByThread(chosen).flatMap(movableInThread) : chosen;
+    if (moving.length > 0) moveMutation.mutate({ ids: moving.map(e => e.id), folder });
+  };
+
   const permanentDeleteMutation = useMutation({
     mutationFn: async (ids: string[]) => {
       const res = await apiRequest("POST", "/api/emails/batch/delete", { ids });
@@ -382,9 +397,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   };
 
   const addLabelMutation = useMutation({
-    mutationFn: async ({ emailId, labelId }: { emailId: string; labelId: string }) => {
-      const res = await apiRequest("POST", `/api/emails/${emailId}/labels/${labelId}`);
-      return res.json();
+    mutationFn: async ({ ids, labelId }: { ids: string[]; labelId: string }) => {
+      await Promise.all(ids.map(id => apiRequest("POST", `/api/emails/${id}/labels/${labelId}`)));
     },
     onSuccess: () => queryClient.invalidateQueries(),
     onError: (err: Error) => toast({ title: "Failed to add label", description: err.message, variant: "destructive" }),
@@ -505,20 +519,28 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     });
   };
 
-  const toggleEmailSelection = (id: string) => {
+  const toggleSelection = (ids: string[]) => {
     setSelectedEmailIds(prev => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
+      const isSelected = ids.every(id => next.has(id));
+      for (const id of ids) {
+        if (isSelected) next.delete(id); else next.add(id);
+      }
       return next;
     });
   };
 
-  const selectAllEmails = () => { setSelectedEmailIds(new Set(emails.map(e => e.id))); setSelectMenuOpen(false); };
-  const selectNoneEmails = () => { setSelectedEmailIds(new Set()); setSelectMenuOpen(false); };
-  const selectReadEmails = () => { setSelectedEmailIds(new Set(emails.filter(e => !e.isUnread).map(e => e.id))); setSelectMenuOpen(false); };
-  const selectUnreadEmails = () => { setSelectedEmailIds(new Set(emails.filter(e => e.isUnread).map(e => e.id))); setSelectMenuOpen(false); };
-  const selectStarredEmails = () => { setSelectedEmailIds(new Set(emails.filter(e => e.isStarred).map(e => e.id))); setSelectMenuOpen(false); };
-  const selectUnstarredEmails = () => { setSelectedEmailIds(new Set(emails.filter(e => !e.isStarred).map(e => e.id))); setSelectMenuOpen(false); };
+  /** Ticks every whole conversation that matches. */
+  const selectThreads = (matches: (thread: Email[]) => boolean) => {
+    setSelectedEmailIds(new Set(threads.filter(matches).flat().map(e => e.id)));
+    setSelectMenuOpen(false);
+  };
+  const selectAllEmails = () => selectThreads(() => true);
+  const selectNoneEmails = () => selectThreads(() => false);
+  const selectReadEmails = () => selectThreads(t => t.every(e => !e.isUnread));
+  const selectUnreadEmails = () => selectThreads(t => t.some(e => e.isUnread));
+  const selectStarredEmails = () => selectThreads(t => t.some(e => e.isStarred));
+  const selectUnstarredEmails = () => selectThreads(t => t.every(e => !e.isStarred));
 
   /** Drafts open in the compose window, ready to carry on writing. */
   const openDraft = async (id: string) => {
@@ -929,7 +951,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     try {
                       const ids: string[] = JSON.parse(data);
                       if (ids.length > 0) {
-                        moveMutation.mutate({ ids, folder: folder.id });
+                        moveEmails(ids, folder.id);
                       }
                     } catch {}
                   }}
@@ -989,7 +1011,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         if (!data) return;
                         try {
                           const ids: string[] = JSON.parse(data);
-                          if (ids.length > 0) moveMutation.mutate({ ids, folder: `custom:${cf.id}` });
+                          if (ids.length > 0) moveEmails(ids, `custom:${cf.id}`);
                         } catch {}
                       }}
                       className={`w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
@@ -1343,19 +1365,19 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                   {activeFolder === "spam" ? (
                     <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Not spam" data-testid="button-bulk-not-spam"
                       disabled={isBulkBusy}
-                      onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: "inbox" })}>
+                      onClick={() => moveEmails(Array.from(selectedEmailIds), "inbox")}>
                       <ShieldCheck className="h-[18px] w-[18px] text-[#5f6368]" />
                     </Button>
                   ) : (
                     <>
                       <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Archive" data-testid="button-bulk-archive"
                         disabled={isBulkBusy}
-                        onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: "archive" })}>
+                        onClick={() => moveEmails(Array.from(selectedEmailIds), "archive")}>
                         <Archive className="h-[18px] w-[18px] text-[#5f6368]" />
                       </Button>
                       <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Mark as spam" data-testid="button-bulk-spam"
                         disabled={isBulkBusy}
-                        onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: "spam" })}>
+                        onClick={() => moveEmails(Array.from(selectedEmailIds), "spam")}>
                         <AlertCircle className="h-[18px] w-[18px] text-[#5f6368]" />
                       </Button>
                     </>
@@ -1387,7 +1409,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         {moveTargets.filter(f => f.id !== activeFolder).map(folder => (
                           <button
                             key={folder.id}
-                            onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: folder.id })}
+                            onClick={() => moveEmails(Array.from(selectedEmailIds), folder.id)}
                             className="w-full text-left px-4 py-1.5 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3"
                             data-testid={`move-to-${folder.id}`}
                           >
@@ -1403,7 +1425,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     onClick={() => bulkStarMutation.mutate(Array.from(selectedEmailIds))}>
                     <Star className="h-[18px] w-[18px] text-[#5f6368]" />
                   </Button>
-                  <span className="ml-1 md:ml-2 text-xs text-[#5f6368] whitespace-nowrap" data-testid="text-selected-count">{selectedEmailIds.size}<span className="hidden md:inline"> selected</span></span>
+                  <span className="ml-1 md:ml-2 text-xs text-[#5f6368] whitespace-nowrap" data-testid="text-selected-count">{selectedThreadCount}<span className="hidden md:inline"> selected</span></span>
                 </>
               ) : (
                 <>
@@ -1480,27 +1502,30 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               </div>
             )}
             <EmailList
-              emails={emails}
+              threads={threads}
               isLoading={emailsQuery.isLoading}
               labels={labels}
               onSelect={handleSelectEmail}
-              onStar={(id) => starMutation.mutate(id)}
+              onStar={(thread) => {
+                const starred = thread.filter(e => e.isStarred);
+                starMutation.mutate((starred.length > 0 ? starred : thread.slice(-1)).map(e => e.id));
+              }}
               displayDensity={settings?.displayDensity || "default"}
               showLabels={settings?.showLabels !== false}
               mobileShowTagRow={settings?.mobileShowTagRow !== false}
               selectedIds={selectedEmailIds}
-              onToggleSelect={toggleEmailSelection}
+              onToggleSelect={toggleSelection}
               clockFormat={settings?.clockFormat || "12h"}
-              conversationView={settings?.conversationView !== false && activeFolder !== "drafts"}
+              conversationView={conversationView}
               customFolders={customFolders}
               activeFolder={activeFolder}
-              onArchive={(id) => moveMutation.mutate({ ids: [id], folder: "archive" })}
-              onDelete={(id) => deleteEmails([id])}
-              onMarkRead={(id, isUnread) => readMutation.mutate({ id, isUnread })}
-              onMoveToFolder={(id, folder) => moveMutation.mutate({ ids: [id], folder })}
-              onAddLabel={(emailId, labelId) => addLabelMutation.mutate({ emailId, labelId })}
-              onMarkAsSpam={(id) => moveMutation.mutate({ ids: [id], folder: "spam" })}
-              onNotSpam={(id) => moveMutation.mutate({ ids: [id], folder: "inbox" })}
+              onArchive={(ids) => moveEmails(ids, "archive")}
+              onDelete={deleteEmails}
+              onMarkRead={(ids, isUnread) => bulkReadMutation.mutate({ ids, isUnread })}
+              onMoveToFolder={moveEmails}
+              onAddLabel={(ids, labelId) => addLabelMutation.mutate({ ids, labelId })}
+              onMarkAsSpam={(ids) => moveEmails(ids, "spam")}
+              onNotSpam={(ids) => moveEmails(ids, "inbox")}
               onBlockSender={(id, email, name) => blockSenderMutation.mutate({ emailId: id, senderEmail: email, senderName: name })}
               onSelectThread={handleSelectThread}
               searchQuery={searchQuery}
@@ -1512,9 +1537,9 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             labels={labels}
             showLabels={settings?.showLabels !== false}
             onBack={closeDetail}
-            onArchiveAll={(ids) => moveMutation.mutate({ ids, folder: "archive" })}
+            onArchiveAll={(ids) => moveEmails(ids, "archive")}
             onDeleteAll={deleteEmails}
-            onStar={(id) => starMutation.mutate(id)}
+            onStar={(id) => starMutation.mutate([id])}
             onToggleRead={(id, isUnread) => readMutation.mutate({ id, isUnread })}
             clockFormat={settings?.clockFormat || "12h"}
             onOpenCompose={(defaults) => { setComposeDefaults(defaults); setComposeOpen(true); }}
@@ -1528,9 +1553,9 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             onBack={closeDetail}
             onArchive={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "archive" })}
             onDelete={() => deleteEmails([selectedEmail!.id])}
-            onStar={() => starMutation.mutate(selectedEmail!.id)}
+            onStar={() => starMutation.mutate([selectedEmail!.id])}
             onToggleRead={() => readMutation.mutate({ id: selectedEmail!.id, isUnread: !selectedEmail!.isUnread })}
-            onAddLabel={(labelId) => addLabelMutation.mutate({ emailId: selectedEmail!.id, labelId })}
+            onAddLabel={(labelId) => addLabelMutation.mutate({ ids: [selectedEmail!.id], labelId })}
             onRemoveLabel={(labelId) => removeLabelMutation.mutate({ emailId: selectedEmail!.id, labelId })}
             onMarkAsSpam={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "spam" })}
             onNotSpam={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "inbox" })}

@@ -701,7 +701,7 @@ export async function registerRoutes(
     const scopeAll = req.query.scope === "all";
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 0;
-    const pageOpts = limit > 0 ? { page, limit } : undefined;
+    const pageOpts = limit > 0 ? { page, limit, byThread: req.query.byThread === "1" } : undefined;
 
     const hasFilters = search || hasAttachment || unreadOnly || starredOnly || dateRange || searchBody;
 
@@ -742,6 +742,7 @@ export async function registerRoutes(
     const userId = req.session.userId!;
     const email = await storage.getEmail(req.params.id);
     if (!email) return res.status(404).json({ message: "Email not found" });
+    email.repliedAt = storage.getRepliedAt(email.messageId);
     const settings = await storage.getSettings();
     if (settings.blockTrackingPixels !== false && email.bodyHtml) {
       const { html, count } = detectAndBlockTrackingPixels(email.bodyHtml);
