@@ -2,8 +2,31 @@ import { useState } from "react";
 import { Mail, ChevronDown, CheckCircle, Info, ListChecks } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 
+interface Version {
+  version: string;
+  label: string;
+  date: string;
+  summary: string;
+  /** A big release is split into groups; the others are one list. */
+  groups?: { title: string; items: string[] }[];
+  items?: string[];
+}
+
+function ChangeList({ items }: { items: string[] }) {
+  return (
+    <ul className="space-y-1.5">
+      {items.map((item, i) => (
+        <li key={i} className="flex items-start gap-2 text-xs text-[#3c4043]">
+          <CheckCircle className="w-3 h-3 text-[#34a853] flex-shrink-0 mt-0.5" />
+          {item}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function AboutPanel() {
-  const [openVersions, setOpenVersions] = useState<Set<string>>(new Set(["v0.8.7"]));
+  const [openVersions, setOpenVersions] = useState<Set<string>>(new Set(["v0.9"]));
 
   const toggleVersion = (v: string) => {
     setOpenVersions(prev => {
@@ -14,10 +37,60 @@ export function AboutPanel() {
     });
   };
 
-  const versions = [
+  const versions: Version[] = [
+    {
+      version: "v0.9",
+      label: "Latest",
+      date: "December 2026",
+      summary: "The biggest update so far: a phone app with notifications, snooze and reminders, undo send, better search, and mail collection and sending you can rely on",
+      groups: [
+        {
+          title: "Added",
+          items: [
+            "Phone app: install LocalMail on Android or iPhone and get new-mail notifications while it is closed (needs an HTTPS address)",
+            "Snooze: hide an email or conversation until later, and it comes back unread at the top of the inbox",
+            "Follow-up reminders: be told when nobody has replied to an email you sent",
+            "Undo send: 10 seconds to change your mind, adjustable in Settings",
+            "Undo for archive, delete, spam and move",
+            "A signature for each account, which follows the From address",
+            "Remember me: stay signed in until you have been away for 30 days, including after updates",
+            "A warning when an account stops collecting mail, with the reason and a Check now button",
+            "A blue arrow on emails you have replied to",
+            "On phones: swipe to archive or delete, and pull down to check for new mail",
+          ],
+        },
+        {
+          title: "Improved",
+          items: [
+            "Search covers the whole email, including recipients, attachment names and labels, with words in any order",
+            "Emails look the way their senders designed them, and are readable in dark mode",
+            "Conversations are grouped by their actual replies, and actions in the list apply to every message in them",
+            "Phone layout: messages and compose fit the screen, and Back closes what is open instead of leaving the app",
+            "Drafts keep their attachments and reopen in the compose window",
+            "Settings has fewer pages in clear groups, search for long lists, and a list of blocked senders",
+            "Faster start-up, searching and first visit, especially with a large mailbox",
+            "LocalMail says when it can't be reached, and recovers by itself when the connection returns",
+            "Updates are tested and published automatically, on a newer Node.js with security updates installed",
+          ],
+        },
+        {
+          title: "Fixed",
+          items: [
+            "One stalled mail check could stop an account collecting on schedule until LocalMail was restarted",
+            "A dropped connection during a mail check could stop the whole app",
+            "Scheduled emails were never sent",
+            "\"Message sent\" could appear when nothing had been sent",
+            "Monthly cloud backups ran constantly instead of once a month",
+            "Restoring a backup did not bring everything back, and failed on a new installation",
+            "Some pictures and links in emails were broken, and some mail lost its £ signs and accents",
+            "The container log included the contents of emails",
+          ],
+        },
+      ],
+    },
     {
       version: "v0.8.7",
-      label: "Latest",
+      label: "",
       date: "May 2026",
       summary: "IMAP IDLE push delivery, send retry queue, chip recipient inputs, link dialog, undo/redo, mobile search",
       items: [
@@ -320,14 +393,21 @@ export function AboutPanel() {
                 </button>
                 {isOpen && (
                   <div className="px-4 pb-3 border-t border-[#e8eaed]">
-                    <ul className="space-y-1.5 pt-3">
-                      {v.items.map((item, i) => (
-                        <li key={i} className="flex items-start gap-2 text-xs text-[#3c4043]">
-                          <CheckCircle className="w-3 h-3 text-[#34a853] flex-shrink-0 mt-0.5" />
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
+                    {v.groups ? (
+                      <div className="space-y-4 pt-3">
+                        <p className="text-sm text-[#3c4043] leading-relaxed">{v.summary}.</p>
+                        {v.groups.map(group => (
+                          <div key={group.title}>
+                            <h4 className="text-xs font-semibold text-[#202124] mb-1.5">{group.title}</h4>
+                            <ChangeList items={group.items} />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="pt-3">
+                        <ChangeList items={v.items ?? []} />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
