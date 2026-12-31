@@ -70,11 +70,11 @@ export function LogsPanel() {
   const warnCount = allLogs.filter(l => l.level === "warn").length;
 
   return (
-    <div className="p-6 flex flex-col h-full" data-testid="panel-logs">
+    <div className="px-4 py-5 md:p-8 flex flex-col h-full" data-testid="panel-logs">
       <div className="flex items-center justify-between mb-3">
         <div>
-          <h3 className="text-base font-medium text-[#202124]">Activity Logs</h3>
-          <p className="text-xs text-[#5f6368] mt-1">
+          <h3 className="hidden md:block text-lg font-semibold text-[#202124]">Logs</h3>
+          <p className="text-sm text-[#5f6368] mt-0.5">
             {allLogs.length} total entries
             {errorCount > 0 && <span className="text-red-500 ml-2">{errorCount} error{errorCount !== 1 ? "s" : ""}</span>}
             {warnCount > 0 && <span className="text-yellow-600 ml-2">{warnCount} warning{warnCount !== 1 ? "s" : ""}</span>}
@@ -93,8 +93,8 @@ export function LogsPanel() {
         </div>
       </div>
 
-      <div className="flex items-center gap-2 mb-3">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <div className="relative flex-1 basis-[200px]">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#5f6368]" />
           <input
             type="text"
@@ -164,7 +164,7 @@ export function LogsPanel() {
                   <span className="text-gray-600 shrink-0">{dateStr} {timeStr}</span>
                   <span className={`shrink-0 font-bold ${levelColor(log.level)}`}>[{levelBadge(log.level)}]</span>
                   <span className="text-blue-400 shrink-0">{log.source}</span>
-                  <span className="text-gray-300">{log.message}</span>
+                  <span className="text-gray-300 min-w-0 break-words">{log.message}</span>
                 </div>
               );
             })}

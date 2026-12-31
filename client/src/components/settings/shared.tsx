@@ -3,6 +3,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { Loader2 } from "lucide-react";
 import type { GeneralSettings } from "@shared/schema";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Switch } from "@/components/ui/switch";
+import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useToast } from "@/hooks/use-toast";
 
 // ─── Shared layout helpers ────────────────────────────────────────────────────
@@ -31,20 +37,69 @@ export function SettingSection({ label, description, children }: { label: string
   );
 }
 
-export function PanelHeader({ title, subtitle, isPending }: { title: string; subtitle: string; isPending?: boolean }) {
+/** The frame of every settings page. On a phone the bar above it already shows the title. */
+export function SettingsPage({ title, subtitle, isPending, action, className = "max-w-[700px]", children }: {
+  title: string; subtitle?: string; isPending?: boolean; action?: React.ReactNode; className?: string; children: React.ReactNode;
+}) {
   return (
-    <div className="flex items-start justify-between pb-5 mb-6 border-b border-[#e0e0e0]">
-      <div>
-        <h3 className="text-lg font-semibold text-[#202124]">{title}</h3>
-        <p className="text-sm text-[#5f6368] mt-0.5">{subtitle}</p>
-      </div>
-      {isPending && (
-        <div className="flex items-center gap-1.5 text-xs text-[#5f6368] mt-1">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Saving…
+    <div className={`px-4 py-5 md:p-8 space-y-6 md:space-y-7 ${className}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 md:pb-5 border-b border-[#e0e0e0]">
+        <div className="flex-1 basis-[260px] min-w-0">
+          <h3 className="hidden md:block text-lg font-semibold text-[#202124] mb-0.5">{title}</h3>
+          {subtitle && <p className="text-sm text-[#5f6368]">{subtitle}</p>}
         </div>
-      )}
+        {isPending && (
+          <div className="flex items-center gap-1.5 text-xs text-[#5f6368] mt-1">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Saving…
+          </div>
+        )}
+        {action && <div className="flex flex-wrap gap-2">{action}</div>}
+      </div>
+      {children}
     </div>
+  );
+}
+
+export const SettingsLoading = () => <div className="px-4 py-5 md:p-8 text-sm text-[#5f6368]">Loading…</div>;
+
+/** A heading over several related settings on one page. */
+export const GroupHeading = ({ children }: { children: React.ReactNode }) => (
+  <h4 className="text-xs font-semibold uppercase tracking-wide text-[#5f6368]">{children}</h4>
+);
+
+export function ToggleRow({ label, description, checked, onChange, testId }: {
+  label: string; description: string; checked: boolean; onChange: (checked: boolean) => void; testId: string;
+}) {
+  return (
+    <SettingRow label={label} description={description}>
+      <Switch checked={checked} onCheckedChange={onChange} aria-label={label} data-testid={testId}
+        className="[&>span]:bg-white data-[state=unchecked]:bg-[#bdc1c6] dark:data-[state=unchecked]:bg-[#5f6368]" />
+    </SettingRow>
+  );
+}
+
+/** Asks before something is removed. Pass null as the title to keep it closed. */
+export function ConfirmRemove({ title, description, action, onConfirm, onClose }: {
+  title: string | null; description: string; action: string; onConfirm: () => void; onClose: () => void;
+}) {
+  useBackToClose(title !== null, onClose);
+  // Keeps the words in place while the dialog fades out
+  const shown = useRef({ title, description });
+  if (title !== null) shown.current = { title, description };
+  return (
+    <AlertDialog open={title !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <AlertDialogContent data-testid="dialog-confirm-remove">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{shown.current.title}</AlertDialogTitle>
+          <AlertDialogDescription>{shown.current.description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={onConfirm} data-testid="button-confirm-remove">{action}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -83,6 +138,3 @@ export const PILL = (active: boolean) =>
   `px-5 py-2 text-sm rounded-full border transition-all font-medium ${
     active ? "border-[#0b57d0] bg-[#e8f0fe] text-[#0b57d0]" : "border-[#dadce0] text-[#5f6368] hover:bg-[#f1f3f4]"
   }`;
-
-export const TOGGLE = (active: boolean) =>
-  `w-11 h-6 rounded-full transition-colors relative flex-shrink-0 ${active ? "bg-[#0b57d0]" : "bg-[#dadce0]"}`;

@@ -10,6 +10,7 @@ import { Separator } from "@/components/ui/separator";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { SettingsPage } from "@/components/settings/shared";
 
 export function BackupSettings() {
   const { toast } = useToast();
@@ -203,7 +204,7 @@ export function BackupSettings() {
   const lastStatus = configQuery.data?.lastBackupStatus;
 
   return (
-    <div className="p-6 space-y-6">
+    <SettingsPage title="Backup" subtitle="Keep a copy of your mail and settings, and bring it back if you need to">
       <div>
         <h3 className="text-base font-medium text-[#202124] mb-1">Local Backup</h3>
         <p className="text-sm text-[#5f6368]">Download a backup file to your computer or restore from a local file</p>
@@ -266,7 +267,7 @@ export function BackupSettings() {
         {provider === "s3" && (
           <div className="space-y-3 p-4 bg-[#f6f8fc] rounded-lg border border-[#e0e0e0]">
             <h4 className="text-sm font-medium text-[#202124]">Amazon S3 Configuration</h4>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs">Bucket Name</Label>
                 <Input value={s3Bucket} onChange={(e) => setS3Bucket(e.target.value)} placeholder="my-backup-bucket" className="mt-1" data-testid="input-s3-bucket" />
@@ -312,7 +313,7 @@ export function BackupSettings() {
         {provider === "gcp" && (
           <div className="space-y-3 p-4 bg-[#f6f8fc] rounded-lg border border-[#e0e0e0]">
             <h4 className="text-sm font-medium text-[#202124]">Google Cloud Storage Configuration</h4>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs">Bucket Name</Label>
                 <Input value={gcpBucket} onChange={(e) => setGcpBucket(e.target.value)} placeholder="my-backup-bucket" className="mt-1" data-testid="input-gcp-bucket" />
@@ -445,6 +446,6 @@ export function BackupSettings() {
           </div>
         )}
       </div>
-    </div>
+    </SettingsPage>
   );
 }

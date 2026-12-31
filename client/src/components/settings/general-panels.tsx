@@ -2,9 +2,8 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { Switch } from "@/components/ui/switch";
 import {
-  useSettingsPanel, PanelHeader, SettingRow, TOGGLE, SettingSection, PILL,
+  useSettingsPanel, GroupHeading, PILL, SettingSection, SettingsLoading, SettingsPage, ToggleRow,
 } from "@/components/settings/shared";
 import { DeviceNotifications, InstallApp } from "@/components/settings/device-notifications";
 
@@ -12,19 +11,33 @@ import { DeviceNotifications, InstallApp } from "@/components/settings/device-no
 
 export function AppearancePanel() {
   const { s, update, isPending } = useSettingsPanel();
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
+  if (!s) return <SettingsLoading />;
 
   return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Appearance" subtitle="Adjust how LocalMail looks and feels" isPending={isPending} />
-
-      <SettingRow label="Dark mode" description="Switch between light and dark colour themes">
-        <button onClick={() => update({ darkMode: !s.darkMode })} className={TOGGLE(!!s.darkMode)} data-testid="toggle-dark-mode">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.darkMode ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
+    <SettingsPage title="Appearance" subtitle="Adjust how LocalMail looks and feels" isPending={isPending}>
+      <ToggleRow
+        label="Dark mode"
+        description="Switch between light and dark colour themes"
+        checked={s.darkMode}
+        onChange={(v) => update({ darkMode: v })}
+        testId="toggle-dark-mode"
+      />
 
       <Separator />
+
+      <SettingSection label="Time format" description="How timestamps appear throughout the app">
+        <div className="flex gap-3 flex-wrap">
+          {(["12h", "24h"] as const).map(cf => (
+            <button key={cf} onClick={() => update({ clockFormat: cf })} className={PILL((s.clockFormat || "12h") === cf)} data-testid={`button-clock-${cf}`}>
+              {cf === "12h" ? "12-hour  (1:30 PM)" : "24-hour  (13:30)"}
+            </button>
+          ))}
+        </div>
+      </SettingSection>
+
+      <Separator />
+
+      <GroupHeading>Email list</GroupHeading>
 
       <SettingSection label="Display density" description="Controls the vertical spacing between emails in the list view">
         <div className="flex gap-3 flex-wrap">
@@ -43,19 +56,7 @@ export function AppearancePanel() {
 
       <Separator />
 
-      <SettingSection label="Time format" description="How timestamps appear throughout the app">
-        <div className="flex gap-3 flex-wrap">
-          {(["12h", "24h"] as const).map(cf => (
-            <button key={cf} onClick={() => update({ clockFormat: cf })} className={PILL((s.clockFormat || "12h") === cf)} data-testid={`button-clock-${cf}`}>
-              {cf === "12h" ? "12-hour  (1:30 PM)" : "24-hour  (13:30)"}
-            </button>
-          ))}
-        </div>
-      </SettingSection>
-
-      <Separator />
-
-      <SettingSection label="Emails per page" description="How many emails are shown before pagination kicks in">
+      <SettingSection label="Emails per page" description="How many emails the list shows at a time">
         <div className="flex gap-3 flex-wrap">
           {([10, 20, 50, 100] as const).map(n => (
             <button key={n} onClick={() => update({ emailsPerPage: n })} className={PILL((s.emailsPerPage || 20) === n)} data-testid={`button-perpage-${n}`}>
@@ -67,38 +68,30 @@ export function AppearancePanel() {
 
       <Separator />
 
-      <SettingRow label="Conversation view" description="Group emails with the same subject into a single thread">
-        <button onClick={() => update({ conversationView: !s.conversationView })} className={TOGGLE(!!s.conversationView)} data-testid="toggle-conversation-view">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.conversationView ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
+      <ToggleRow
+        label="Conversation view"
+        description="Show an email and its replies together as one item"
+        checked={s.conversationView !== false}
+        onChange={(v) => update({ conversationView: v })}
+        testId="toggle-conversation-view"
+      />
 
-      <SettingRow label="Show labels on emails" description="Display colour-coded label badges in the list and reading view">
-        <button onClick={() => update({ showLabels: !s.showLabels })} className={TOGGLE(!!s.showLabels)} data-testid="toggle-show-labels">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.showLabels ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
+      <ToggleRow
+        label="Show labels on emails"
+        description="Display colour-coded label badges in the list and reading view"
+        checked={s.showLabels !== false}
+        onChange={(v) => update({ showLabels: v })}
+        testId="toggle-show-labels"
+      />
 
-    </div>
-  );
-}
-
-// ─── Mobile panel ─────────────────────────────────────────────────────────────
-
-export function MobilePanel() {
-  const { s, update, isPending } = useSettingsPanel();
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
-
-  return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Mobile" subtitle="Options that only affect how LocalMail looks and behaves on small screens" isPending={isPending} />
-
-      <SettingRow label="Show inbox tag row" description="Display the coloured account and label pills at the bottom of each email card on mobile">
-        <button onClick={() => update({ mobileShowTagRow: !(s.mobileShowTagRow !== false) })} className={TOGGLE(s.mobileShowTagRow !== false)} data-testid="toggle-mobile-tag-row">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.mobileShowTagRow !== false ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
-    </div>
+      <ToggleRow
+        label="Account and label tags on phones"
+        description="Show the coloured tags under each email in the list on small screens"
+        checked={s.mobileShowTagRow !== false}
+        onChange={(v) => update({ mobileShowTagRow: v })}
+        testId="toggle-mobile-tag-row"
+      />
+    </SettingsPage>
   );
 }
 
@@ -107,7 +100,7 @@ export function MobilePanel() {
 export function SecurityPanel() {
   const { s, update, isPending } = useSettingsPanel();
   const [newDomain, setNewDomain] = useState("");
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
+  if (!s) return <SettingsLoading />;
 
   const trustedDomains: string[] = s.trustedDomains || [];
 
@@ -123,32 +116,40 @@ export function SecurityPanel() {
   };
 
   return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Security" subtitle="Protect your privacy and guard against threats in incoming emails" isPending={isPending} />
+    <SettingsPage title="Privacy & security" subtitle="Protection against tracking, unsafe links and dangerous attachments in the emails you receive" isPending={isPending}>
+      <ToggleRow
+        label="Block tracking pixels"
+        description="Silently remove invisible 1×1 images senders embed to detect if and when you open their email."
+        checked={s.blockTrackingPixels !== false}
+        onChange={(v) => update({ blockTrackingPixels: v })}
+        testId="toggle-block-tracking-pixels"
+      />
 
-      <SettingRow label="Block tracking pixels" description="Silently remove invisible 1×1 images senders embed to detect if and when you open their email.">
-        <button onClick={() => update({ blockTrackingPixels: !(s.blockTrackingPixels !== false) })} className={TOGGLE(s.blockTrackingPixels !== false)} data-testid="toggle-block-tracking-pixels">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.blockTrackingPixels !== false ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
+      {s.blockTrackingPixels !== false && (
+        <ToggleRow
+          label="Show tracking blocked notice"
+          description="Display a green notice inside an email when tracking pixels were found and removed."
+          checked={s.showTrackingPixelNotice !== false}
+          onChange={(v) => update({ showTrackingPixelNotice: v })}
+          testId="toggle-show-tracking-notice"
+        />
+      )}
 
-      <SettingRow label="Show tracking blocked notice" description="Display a green notice inside an email when tracking pixels were found and removed.">
-        <button onClick={() => update({ showTrackingPixelNotice: !(s.showTrackingPixelNotice !== false) })} className={TOGGLE(s.showTrackingPixelNotice !== false)} data-testid="toggle-show-tracking-notice">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.showTrackingPixelNotice !== false ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
+      <ToggleRow
+        label="Warn on dangerous attachments"
+        description="Highlight attachments with executable or script file types (e.g. .exe, .bat, .ps1, .js) that could run malicious code."
+        checked={s.warnDangerousAttachments !== false}
+        onChange={(v) => update({ warnDangerousAttachments: v })}
+        testId="toggle-warn-dangerous-attachments"
+      />
 
-      <SettingRow label="Confirm external links" description="Show a confirmation dialog before opening any link in an email. You can trust specific domains to skip the prompt for them.">
-        <button onClick={() => update({ confirmExternalLinks: !(s.confirmExternalLinks !== false) })} className={TOGGLE(s.confirmExternalLinks !== false)} data-testid="toggle-confirm-external-links">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.confirmExternalLinks !== false ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
-
-      <SettingRow label="Warn on dangerous attachments" description="Highlight attachments with executable or script file types (e.g. .exe, .bat, .ps1, .js) that could run malicious code.">
-        <button onClick={() => update({ warnDangerousAttachments: !(s.warnDangerousAttachments !== false) })} className={TOGGLE(s.warnDangerousAttachments !== false)} data-testid="toggle-warn-dangerous-attachments">
-          <div className={`w-4 h-4 bg-white rounded-full absolute top-1 shadow-sm transition-all ${s.warnDangerousAttachments !== false ? "left-6" : "left-1"}`} />
-        </button>
-      </SettingRow>
+      <ToggleRow
+        label="Confirm external links"
+        description="Show a confirmation dialog before opening any link in an email. You can trust specific domains to skip the prompt for them."
+        checked={s.confirmExternalLinks !== false}
+        onChange={(v) => update({ confirmExternalLinks: v })}
+        testId="toggle-confirm-external-links"
+      />
 
       {s.confirmExternalLinks !== false && (
         <SettingSection label="Trusted domains" description="Links to these domains will open directly without confirmation. Domains are added automatically when you click 'Don't warn me again' in the link dialog.">
@@ -182,7 +183,7 @@ export function SecurityPanel() {
           </div>
         </SettingSection>
       )}
-    </div>
+    </SettingsPage>
   );
 }
 
@@ -190,15 +191,17 @@ export function SecurityPanel() {
 
 export function NotificationsPanel() {
   const { s, update, isPending } = useSettingsPanel();
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
+  if (!s) return <SettingsLoading />;
 
   return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Notifications" subtitle="Control how and when LocalMail alerts you to new activity" isPending={isPending} />
-
-      <SettingRow label="New mail notifications" description="Alert me on my devices when new email arrives in the inbox. Turn this off to silence all of them.">
-        <Switch checked={!!s.notifyNewMail} onCheckedChange={(v) => update({ notifyNewMail: v })} data-testid="switch-notify-new-mail" />
-      </SettingRow>
+    <SettingsPage title="Notifications" subtitle="Control how and when LocalMail alerts you to new activity" isPending={isPending}>
+      <ToggleRow
+        label="New mail notifications"
+        description="Alert me on my devices when new email arrives in the inbox. Turn this off to silence all of them."
+        checked={s.notifyNewMail}
+        onChange={(v) => update({ notifyNewMail: v })}
+        testId="switch-notify-new-mail"
+      />
 
       <Separator />
 
@@ -207,7 +210,7 @@ export function NotificationsPanel() {
       <Separator />
 
       <InstallApp />
-    </div>
+    </SettingsPage>
   );
 }
 
@@ -215,17 +218,19 @@ export function NotificationsPanel() {
 
 export function VacationPanel() {
   const { s, update, isPending } = useSettingsPanel();
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
+  if (!s) return <SettingsLoading />;
 
   const inputCls = "w-full px-3 py-2.5 text-sm border border-[#dadce0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:border-transparent bg-white";
 
   return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Vacation Reply" subtitle="Automatically send a reply when you receive emails while away" isPending={isPending} />
-
-      <SettingRow label="Enable vacation auto-reply" description="Sends a canned reply to every new sender while active">
-        <Switch checked={!!s.vacationReplyEnabled} onCheckedChange={(v) => update({ vacationReplyEnabled: v })} data-testid="switch-vacation-enabled" />
-      </SettingRow>
+    <SettingsPage title="Vacation reply" subtitle="Automatically send a reply when you receive emails while away" isPending={isPending}>
+      <ToggleRow
+        label="Enable vacation auto-reply"
+        description="Sends a canned reply to every new sender while active"
+        checked={s.vacationReplyEnabled}
+        onChange={(v) => update({ vacationReplyEnabled: v })}
+        testId="switch-vacation-enabled"
+      />
 
       {s.vacationReplyEnabled && (
         <div className="space-y-5 p-5 bg-[#f8f9fa] rounded-xl border border-[#e0e0e0]">
@@ -253,7 +258,7 @@ export function VacationPanel() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-[#5f6368] uppercase tracking-wide">Start date (optional)</label>
               <input
@@ -281,20 +286,18 @@ export function VacationPanel() {
           </p>
         </div>
       )}
-    </div>
+    </SettingsPage>
   );
 }
 
-// ─── Storage panel ────────────────────────────────────────────────────────────
+// ─── Trash and spam panel ────────────────────────────────────────────────────────────
 
-export function StoragePanel() {
+export function RetentionPanel() {
   const { s, update, isPending } = useSettingsPanel();
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
+  if (!s) return <SettingsLoading />;
 
   return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Storage & Retention" subtitle="Control how long deleted and spam emails are kept before permanent removal" isPending={isPending} />
-
+    <SettingsPage title="Trash & spam" subtitle="How long deleted and spam emails are kept before they are removed for good" isPending={isPending}>
       <SettingSection label="Trash retention" description="Emails moved to Trash are permanently deleted after this period">
         <div className="flex gap-3 flex-wrap">
           {[30, 60, 90, 180].map(days => (
@@ -318,6 +321,6 @@ export function StoragePanel() {
         </div>
         <p className="text-xs text-[#9aa0a6]">Spam older than {s.spamRetentionDays || 30} days is removed permanently on the next cleanup cycle.</p>
       </SettingSection>
-    </div>
+    </SettingsPage>
   );
 }
