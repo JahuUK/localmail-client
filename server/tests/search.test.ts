@@ -128,6 +128,13 @@ test("codes in tracking links do not match, but short references do", async () =
   assert.deepEqual(await find("jd0002-771"), ["link"]);
 });
 
+test("punctuation around words is ignored, however much there is", () => {
+  assert.deepEqual(parseSearchQuery("(hello), world! x.y !!").terms, ["hello", "world", "x.y", "!!"]);
+  const started = Date.now();
+  parseSearchQuery("a" + "!".repeat(200_000) + "a");
+  assert.ok(Date.now() - started < 1000);
+});
+
 test("malformed HTML is read in one pass", () => {
   const started = Date.now();
   htmlToText("<".repeat(500_000));

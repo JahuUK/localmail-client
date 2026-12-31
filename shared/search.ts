@@ -22,6 +22,16 @@ export function fold(text: string): string {
   return folded.replace(/\s+/g, " ");
 }
 
+/** A loop, because a pattern for the trailing part is slow on a long run of punctuation. */
+function trimPunctuation(word: string): string {
+  const isPunctuation = (char: string) => ",;.!?()".includes(char);
+  let start = 0;
+  let end = word.length;
+  while (start < end && isPunctuation(word[start])) start++;
+  while (end > start && isPunctuation(word[end - 1])) end--;
+  return word.slice(start, end);
+}
+
 export function parseSearchQuery(input: string): SearchQuery {
   const query: SearchQuery = { terms: [], from: [], to: [], subject: [], filename: [], hasAttachment: false };
   const token = /(?:(from|to|subject|filename|has):\s*)?(?:"([^"]*)"?|(\S+))|(?:from|to|subject|filename|has):/g;
@@ -29,7 +39,7 @@ export function parseSearchQuery(input: string): SearchQuery {
     // The comma in "smith, john" is not part of the name
     const term = phrase !== undefined
       ? phrase.trim()
-      : (word || "").replace(/^[,;.!?()]+|[,;.!?()]+$/g, "") || word;
+      : trimPunctuation(word || "") || word;
     // An operator with nothing after it yet, or an empty pair of quotes
     if (!term || (!operator && /^(from|to|subject|filename|has):$/.test(term))) continue;
     if (operator === "has") {
