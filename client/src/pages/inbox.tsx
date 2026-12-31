@@ -25,13 +25,15 @@ import {
 import { wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
+import { CollectionAlert } from "@/components/mail/collection-alert";
 import { ComposePanel } from "@/components/mail/compose-panel";
 import { PullToRefresh } from "@/components/mail/pull-to-refresh";
 import { EmailList } from "@/components/mail/email-list";
 import { EmailView } from "@/components/mail/email-view";
 import { CreateLabelButton } from "@/components/mail/label-controls";
 import { ThreadView } from "@/components/mail/thread-view";
-import { SettingsDialog } from "@/components/settings/settings-dialog";
+import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
+import { explainProblem, useCollectionProblems } from "@/lib/collection";
 import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread } from "@/lib/mail";
 
 /** How many of the newest inbox messages are watched for new-mail notifications */
@@ -70,6 +72,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeDefaults, setComposeDefaults] = useState<ComposeDefaults | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const openSettings = (tab: SettingsTab | null = null) => { setSettingsTab(tab); setSettingsOpen(true); };
   const [labelsExpanded, setLabelsExpanded] = useState(true);
   const [accountsExpanded, setAccountsExpanded] = useState(true);
   const [moreExpanded, setMoreExpanded] = useState(false);
@@ -97,7 +101,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [filterUnread, setFilterUnread] = useState(false);
   const [filterStarred, setFilterStarred] = useState(false);
   const [filterDateRange, setFilterDateRange] = useState("");
-  const [filterSearchBody, setFilterSearchBody] = useState(false);
   const [filterFrom, setFilterFrom] = useState("");
   const debouncedFrom = useDebounced(filterFrom, 250);
 
@@ -109,8 +112,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   });
   const settings = settingsQuery.data;
 
-  const activeFiltersCount = [filterHasAttachment, filterUnread, filterStarred, !!filterDateRange, filterSearchBody, filterScope === "all", !!filterFrom].filter(Boolean).length;
-  const isFiltering = !!(debouncedSearch || filterHasAttachment || filterUnread || filterStarred || filterDateRange || filterSearchBody || debouncedFrom);
+  const activeFiltersCount = [filterHasAttachment, filterUnread, filterStarred, !!filterDateRange, filterScope === "all", !!filterFrom].filter(Boolean).length;
+  const isFiltering = !!(debouncedSearch || filterHasAttachment || filterUnread || filterStarred || filterDateRange || debouncedFrom);
 
   const perPage = settings?.emailsPerPage || 20;
   const conversationView = settings?.conversationView !== false && activeFolder !== "drafts";
@@ -123,14 +126,13 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     else p.set("folder", activeFolder);
 
     if (isFiltering) {
-      const combinedSearch = [debouncedFrom ? `from:${debouncedFrom}` : "", debouncedSearch].filter(Boolean).join(" ");
+      const combinedSearch = [debouncedFrom.trim() ? `from:"${debouncedFrom.replace(/"/g, "")}"` : "", debouncedSearch].filter(Boolean).join(" ");
       if (combinedSearch) p.set("search", combinedSearch);
       if (filterScope === "all") p.set("scope", "all");
       if (filterHasAttachment) p.set("hasAttachment", "1");
       if (filterUnread) p.set("unread", "1");
       if (filterStarred) p.set("starred", "1");
       if (filterDateRange) p.set("dateRange", filterDateRange);
-      if (filterSearchBody) p.set("searchBody", "1");
     } else {
       // Server-side pagination — only applies when not filtering (search handles its own results)
       p.set("page", String(currentPage));
@@ -211,6 +213,26 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       // Android browsers have Notification but refuse to create one from a page
     }
   }, [inboxWatchQuery.data]);
+
+  const collectionProblems = useCollectionProblems();
+  const notifiedProblemsRef = useRef<Set<string> | null>(null);
+  const problemKeys = collectionProblems.map(p => `${p.accountId} ${p.kind}`).join("|");
+  useEffect(() => {
+    const known = notifiedProblemsRef.current;
+    const fresh = known ? collectionProblems.filter(p => !known.has(p.accountId)) : [];
+    notifiedProblemsRef.current = new Set(collectionProblems.map(p => p.accountId));
+    if (!notifyEnabled || fresh.length === 0) return;
+    try {
+      const n = new Notification(`LocalMail is not collecting mail for ${fresh.map(p => p.email).join(", ")}`, {
+        body: fresh.length === 1 ? explainProblem(fresh[0], settings?.clockFormat) : undefined,
+        icon: "/favicon.ico",
+        tag: "localmail-collection",
+      });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch {
+      // Android browsers have Notification but refuse to create one from a page
+    }
+  }, [problemKeys]);
 
   const labels = labelsQuery.data || [];
   const accounts = accountsQuery.data || [];
@@ -484,8 +506,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
 
   const isBulkBusy = moveMutation.isPending || permanentDeleteMutation.isPending || bulkReadMutation.isPending || bulkStarMutation.isPending;
 
-  const checkForNewMail = async () => {
-    const list = accountsQuery.data || [];
+  const checkForNewMail = async (only?: string[]) => {
+    const list = (accountsQuery.data || []).filter(a => !only || only.includes(a.id));
     if (checkingMail) return;
     if (list.length === 0) {
       toast({ title: "No mail accounts yet", description: "Add one in Settings." });
@@ -729,7 +751,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     setFilterUnread(false);
     setFilterStarred(false);
     setFilterDateRange("");
-    setFilterSearchBody(false);
     setFilterFrom("");
   };
 
@@ -1032,6 +1053,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         >
                           <AtSign className="w-3.5 h-3.5 flex-shrink-0" style={{ color: accColor }} />
                           <span className="truncate text-xs">{email}</span>
+                          {collectionProblems.some(p => p.email === email) && (
+                            <span title="Not collecting mail" className="ml-auto flex-shrink-0">
+                              <AlertCircle className="w-4 h-4 text-[#c5221f]" aria-label="Not collecting mail" data-testid={`account-warning-${email}`} />
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1107,6 +1133,13 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col h-full pb-14 md:pb-0 md:mr-2 md:my-2 md:rounded-2xl bg-white overflow-hidden shadow-sm">
+        <CollectionAlert
+          problems={collectionProblems}
+          clockFormat={settings?.clockFormat}
+          checking={checkingMail}
+          onCheck={checkForNewMail}
+          onOpenAccounts={() => openSettings("accounts")}
+        />
         {/* Top Search Bar */}
         <header className="flex flex-col">
           <div className="h-14 flex items-center px-2 gap-2">
@@ -1222,7 +1255,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         { label: "Has attachment", value: filterHasAttachment, setter: setFilterHasAttachment, testId: "filter-has-attachment" },
                         { label: "Unread only", value: filterUnread, setter: setFilterUnread, testId: "filter-unread" },
                         { label: "Starred only", value: filterStarred, setter: setFilterStarred, testId: "filter-starred" },
-                        { label: "Search in email body", value: filterSearchBody, setter: setFilterSearchBody, testId: "filter-search-body" },
                       ].map(({ label, value, setter, testId }) => (
                         <label key={testId} className="flex items-center gap-2.5 cursor-pointer group">
                           <input
@@ -1242,7 +1274,10 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                       <div className="text-[11px] font-medium text-[#5f6368] uppercase tracking-wide mb-1.5">Search operators</div>
                       <div className="text-[11px] text-[#80868b] space-y-0.5">
                         <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">from:alice</span> — filter by sender</div>
+                        <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">to:bob</span> — sent or copied to</div>
                         <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">subject:invoice</span> — match subject</div>
+                        <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">filename:pdf</span> — attachment name</div>
+                        <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">"exact words"</span> — words together</div>
                         <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">has:attachment</span> — has files</div>
                       </div>
                     </div>
@@ -1251,7 +1286,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     {activeFiltersCount > 0 && (
                       <button
                         className="mt-3 w-full text-center text-[12px] text-[#c5221f] hover:text-[#a50e0e] font-medium"
-                        onClick={() => { setFilterScope("current"); setFilterHasAttachment(false); setFilterUnread(false); setFilterStarred(false); setFilterDateRange(""); setFilterSearchBody(false); setFilterFrom(""); }}
+                        onClick={() => { setFilterScope("current"); setFilterHasAttachment(false); setFilterUnread(false); setFilterStarred(false); setFilterDateRange(""); setFilterFrom(""); }}
                         data-testid="filter-clear-all"
                       >
                         Clear all filters
@@ -1267,7 +1302,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                 variant="ghost"
                 size="icon"
                 className="h-10 w-10 rounded-full"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => openSettings()}
                 title="Settings"
                 data-testid="button-settings"
               >
@@ -1410,7 +1445,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     </Button>
                     {toolbarMenuOpen && (
                       <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-60 z-20" data-testid="toolbar-more-menu">
-                        <button onClick={checkForNewMail} disabled={checkingMail} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-check-mail">
+                        <button onClick={() => checkForNewMail()} disabled={checkingMail} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-check-mail">
                           <Download className="w-4 h-4 text-[#5f6368]" />
                           {checkingMail ? "Checking for new mail..." : "Check for new mail now"}
                         </button>
@@ -1460,6 +1495,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                   {searchQuery && <span> for &ldquo;<span className="font-medium text-[#202124]">{searchQuery}</span>&rdquo;</span>}
                   {filterScope === "current" && <span className="ml-1 text-[#80868b]">· {activeLabel ? "Current label" : activeAccount ? "Current account" : activeFolder.charAt(0).toUpperCase() + activeFolder.slice(1)}</span>}
                   {filterScope === "all" && <span className="ml-1 text-[#80868b]">· All mail</span>}
+                  {filterScope === "current" && (activeLabel || activeAccount || activeFolder !== "all") && (
+                    <button className="ml-2 font-medium text-[#0b57d0] hover:underline" onClick={() => setFilterScope("all")} data-testid="button-search-all-mail">
+                      Search all mail
+                    </button>
+                  )}
                 </span>
               </div>
             )}
@@ -1611,7 +1651,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         <ComposePanel open={composeOpen} onClose={() => { setComposeOpen(false); setComposeDefaults(null); }} signature={settings?.signature || ""} defaultSendAccountId={settings?.defaultSendAccountId || ""} defaults={composeDefaults} />,
         document.body
       )}
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} openOn={settingsTab} />
     </div>
   );
 }
