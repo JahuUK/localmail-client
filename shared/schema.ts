@@ -77,6 +77,18 @@ export const emailSchema = z.object({
   snoozedUntil: z.string().optional(),
   /** When it last came back from being snoozed. It is listed by this time while it is in the inbox. */
   snoozeReturnedAt: z.string().optional(),
+  /**
+   * The Message-ID a sent email went out with, to recognise replies. Kept apart
+   * from messageId, which stops mail being collected twice: with that, a copy
+   * sent to oneself would never arrive.
+   */
+  sentMessageId: z.string().optional(),
+  /** Out-of-office messages, bounces and the like */
+  isAutoReply: z.boolean().optional(),
+  /** Remind the user this many days after sending if nobody has replied. */
+  followUpDays: z.number().optional(),
+  /** When that reminder is due. Cleared once somebody replies or it is dismissed. */
+  followUpAt: z.string().optional(),
 });
 
 /** hasAttachments is set on list results, which leave out the attachments themselves. */
@@ -126,6 +138,8 @@ export const generalSettingsSchema = z.object({
   notifyNewMail: z.boolean().default(true),
   sendCancellation: z.number().default(5),
   signature: z.string().default(""),
+  /** The follow-up reminder that new emails start with, in days. 0 is none. */
+  followUpDays: z.number().int().min(0).max(90).default(0),
   trashRetentionDays: z.number().default(30),
   spamRetentionDays: z.number().default(30),
   defaultSendAccountId: z.string().default(""),
@@ -197,6 +211,7 @@ export const composeEmailSchema = z.object({
   replyToId: z.string().optional(),
   attachments: z.array(composeAttachmentSchema).optional(),
   scheduledFor: z.string().optional(),
+  followUpDays: z.number().int().min(0).max(90).optional(),
 });
 export type ComposeEmail = z.infer<typeof composeEmailSchema>;
 

@@ -13,6 +13,7 @@ export type ComposeDefaults = {
   accountId?: string;
   draftId?: string;
   attachments?: ComposeAttachment[];
+  followUpDays?: number;
   // The body has been in an editor before, so its signature is already in place (or was deleted)
   hasSignature?: boolean;
 };

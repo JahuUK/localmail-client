@@ -334,6 +334,18 @@ export function ComposingPanel() {
 
       <Separator />
 
+      <SettingSection label="Follow-up reminders" description="Remind me when nobody has replied to a new email I sent. You can change this for each email with the bell in the compose window; replies start with it off.">
+        <div className="flex gap-3 flex-wrap">
+          {([0, 3, 5, 7] as const).map(days => (
+            <button key={days} onClick={() => update({ followUpDays: days })} className={PILL((s.followUpDays ?? 0) === days)} data-testid={`button-follow-up-${days}`}>
+              {days === 0 ? "Off" : `After ${days} days`}
+            </button>
+          ))}
+        </div>
+      </SettingSection>
+
+      <Separator />
+
       <SettingSection label="Email signatures" description="Added to new emails, replies and forwards. Changing the From account while you write swaps the signature too.">
         <SignatureSettings defaultSignature={s.signature || ""} onDefaultChange={(html) => update({ signature: html })} />
       </SettingSection>

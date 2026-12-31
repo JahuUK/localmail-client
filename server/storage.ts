@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync, renam
 import { dirname, join } from "path";
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
+import { daysFromNow, settlesFollowUp } from "./followUps";
 import { findReplies, groupIntoThreads, parseMessageIds } from "./threads";
 
 const DATA_DIR = "data";
@@ -160,6 +161,9 @@ interface EmailIndex {
   nextSendAt?: string;
   snoozedUntil?: string;
   snoozeReturnedAt?: string;
+  sentMessageId?: string;
+  isAutoReply?: boolean;
+  followUpAt?: string;
 }
 
 /** Folders whose mail can't be snoozed, because it would come back to the wrong place. */
@@ -197,6 +201,9 @@ function toIndexEntry(email: Email): EmailIndex {
     nextSendAt: email.nextSendAt,
     snoozedUntil: email.snoozedUntil,
     snoozeReturnedAt: email.snoozeReturnedAt,
+    sentMessageId: email.sentMessageId,
+    isAutoReply: email.isAutoReply,
+    followUpAt: email.followUpAt,
   };
 }
 
@@ -275,6 +282,7 @@ export class UserStorage {
       notifyNewMail: true,
       sendCancellation: 5,
       signature: "",
+      followUpDays: 0,
       trashRetentionDays: 30,
       spamRetentionDays: 30,
       defaultSendAccountId: "",
@@ -633,7 +641,7 @@ export class UserStorage {
       }
       if ("date" in updates) idx.dateMs = entry.dateMs;
       if ("inReplyTo" in updates || "references" in updates) idx.refs = entry.refs;
-      if (Object.keys(updates).some(key => !["isUnread", "isStarred", "labels"].includes(key))) this.links = undefined;
+      if (Object.keys(updates).some(key => !["isUnread", "isStarred", "labels", "followUpAt"].includes(key))) this.links = undefined;
       if ("attachments" in updates) idx.hasAttachments = entry.hasAttachments;
     }
     return updated;
@@ -716,6 +724,36 @@ export class UserStorage {
       if (await this.updateEmail(id, updates)) subjects.set(threadId, subject);
     }
     return Array.from(subjects.values());
+  }
+
+  /** Sets, moves or (with 0 days) clears the reminder on a sent email. */
+  async setFollowUp(id: string, days: number): Promise<Email | undefined> {
+    return this.updateEmail(id, { followUpAt: days > 0 ? daysFromNow(days) : undefined });
+  }
+
+  /**
+   * Clears the reminder on sent emails that have been answered. This runs when
+   * mail arrives, so that deleting the answer later doesn't bring a reminder up.
+   */
+  async settleFollowUps(): Promise<void> {
+    const entries = Array.from(this.emailIndex.values());
+    const waiting = entries.filter(e => e.followUpAt);
+    if (waiting.length === 0) return;
+    const { threadIds } = this.getLinks();
+    const own = new Set(Array.from(this.accounts.values()).map(a => a.email.toLowerCase()));
+    for (const sent of waiting) {
+      if (entries.some(e => settlesFollowUp(sent, e, threadIds, own))) await this.setFollowUp(sent.id, 0);
+    }
+  }
+
+  /** Sent emails whose reminder is due, longest waiting first. */
+  async getDueFollowUps(): Promise<Email[]> {
+    await this.settleFollowUps();
+    const now = Date.now();
+    return Array.from(this.emailIndex.values())
+      .filter(e => e.followUpAt && Date.parse(e.followUpAt) <= now && e.folder !== "trash" && e.folder !== "spam")
+      .sort((a, b) => a.dateMs - b.dateMs)
+      .map(e => this.toListed(e));
   }
 
   async toggleStar(id: string): Promise<Email | undefined> {

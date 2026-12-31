@@ -14,6 +14,7 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { wrapForwarded } from "@/lib/signature";
 import { RepliedLine } from "@/components/mail/replied";
+import { FollowUpLine } from "@/components/mail/follow-ups";
 import { SnoozeChip, snoozable } from "@/components/mail/snooze";
 import { AttachmentPreview } from "@/components/mail/attachments";
 import { InlineReplyComposer } from "@/components/mail/inline-reply-composer";
@@ -500,6 +501,7 @@ export function EmailView({
                 {fullEmail.subject}
               </h1>
               <RepliedLine repliedAt={email.repliedAt} clockFormat={clockFormat} />
+              {fullEmail.folder === "sent" && fullEmail.sendStatus !== "failed" && fullEmail.sendStatus !== "sending" && <FollowUpLine email={fullEmail} clockFormat={clockFormat} />}
               {email.folder === "snoozed" && <div className="mt-1.5"><SnoozeChip email={email} clockFormat={clockFormat} /></div>}
             </div>
             <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full flex-shrink-0 hover:bg-[#f1f3f4] transition-colors" onClick={onStar} title={email.isStarred ? "Remove star" : "Add star"}>

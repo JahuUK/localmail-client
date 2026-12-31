@@ -258,6 +258,7 @@ async function fetchAndImport(
     await new Promise(resolve => setImmediate(resolve));
   }
   await wakeSnoozed(storage, arrivedIds);
+  if (imported > 0) await storage.settleFollowUps();
   await storage.updateAccount(account.id, { lastFetched: new Date().toISOString() });
   const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
   return { imported, skipMsg, interrupted };
@@ -922,6 +923,24 @@ export async function registerRoutes(
     res.json({ snoozed });
   });
 
+  app.get("/api/follow-ups", requireAuth, async (req, res) => {
+    res.json(await getUserStorage(req).getDueFollowUps());
+  });
+
+  app.patch("/api/emails/:id/follow-up", requireAuth, async (req, res) => {
+    const storage = getUserStorage(req);
+    const days = req.body?.days;
+    if (!Number.isInteger(days) || days < 0 || days > 90) return res.status(400).json({ message: "days must be between 0 and 90" });
+    const email = await storage.getEmail(req.params.id);
+    if (!email) return res.status(404).json({ message: "Email not found" });
+    if (days > 0 && email.folder !== "sent") return res.status(400).json({ message: "Reminders are for mail you sent" });
+    await storage.setFollowUp(email.id, days);
+    await storage.settleFollowUps();
+    const updated = await storage.getEmail(email.id);
+    if (days > 0 && !updated?.followUpAt) return res.status(400).json({ message: "This email already has a reply" });
+    res.json(updated);
+  });
+
   app.post("/api/emails/batch/read", requireAuth, async (req, res) => {
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
@@ -950,7 +969,7 @@ export async function registerRoutes(
     const parsed = composeEmailSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.message });
 
-    const { to, subject, body, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor } = parsed.data;
+    const { to, subject, body, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor, followUpDays } = parsed.data;
     if (!accountId) return res.status(400).json({ message: "Choose an account to send from. Nothing was sent." });
     const account = await storage.getAccount(accountId);
     if (!account) return res.status(404).json({ message: "Account not found. Nothing was sent." });
@@ -994,6 +1013,7 @@ export async function registerRoutes(
       attachments: files.length > 0 ? files.map(({ content, ...info }) => info) : undefined,
       sendStatus: sendTime ? undefined : "sending",
       scheduledFor: sendTime?.toISOString(),
+      followUpDays: followUpDays || undefined,
     });
     try {
       saveAttachmentsToDisk(email.id, files, storage.getAttachmentsDir());

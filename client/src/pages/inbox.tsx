@@ -30,6 +30,7 @@ import { EmailList } from "@/components/mail/email-list";
 import { EmailView } from "@/components/mail/email-view";
 import { CreateLabelButton } from "@/components/mail/label-controls";
 import { ThreadView } from "@/components/mail/thread-view";
+import { FollowUpBanner } from "@/components/mail/follow-ups";
 import { SnoozeDialog, snoozable } from "@/components/mail/snooze";
 import { formatSnoozeTime } from "@/lib/snooze";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
@@ -599,6 +600,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         body: draft.bodyHtml || draft.body,
         inReplyTo: draft.inReplyTo,
         references: draft.references,
+        followUpDays: draft.followUpDays,
         // Drafts saved by older versions hold the account's id here, not its address
         accountId: accounts.find(a => a.email === draft.accountEmail || a.id === draft.accountEmail)?.id,
         attachments,
@@ -688,6 +690,30 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       });
       setComposeOpen(true);
     } catch {}
+  };
+
+  /** Writes again to the people who haven't answered a sent email. */
+  const handleFollowUp = async (sent: Email) => {
+    if (composeOpen) {
+      toast({ title: "Another message is open", description: "Send or close it first." });
+      return;
+    }
+    try {
+      const full: Email = await (await apiRequest("GET", `/api/emails/${sent.id}`)).json();
+      const addresses = (list?: { email: string }[]) => (list || []).map(p => p.email).join(", ");
+      setComposeDefaults({
+        to: addresses(full.to),
+        cc: addresses(full.cc),
+        subject: /^re:/i.test(full.subject) ? full.subject : `Re: ${full.subject}`,
+        body: buildQuotedBody(full, full.bodyHtml || full.body),
+        inReplyTo: full.sentMessageId,
+        references: [full.references || full.inReplyTo, full.sentMessageId].filter(Boolean).join(" ") || undefined,
+        accountEmail: full.accountEmail,
+      });
+      setComposeOpen(true);
+    } catch (err: any) {
+      toast({ title: "Could not open the email", description: err.message, variant: "destructive" });
+    }
   };
 
   const handleForward = async () => {
@@ -1497,6 +1523,12 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />Checking for new mail...
               </div>
             )}
+            <FollowUpBanner
+              visible={!isAwayFromInbox && !isFiltering}
+              notify={notifyEnabled}
+              onOpen={handleSelectEmail}
+              onFollowUp={handleFollowUp}
+            />
             <PullToRefresh onRefresh={() => { queryClient.invalidateQueries(); checkForNewMail(); }}>
             <EmailList
               threads={threads}

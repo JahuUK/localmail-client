@@ -1,7 +1,9 @@
 import { readFileSync } from "fs";
+import { randomUUID } from "crypto";
 import type { Email, MailAccount } from "@shared/schema";
 import type { UserStorage } from "./storage.js";
 import { getAttachmentPath, sendSmtpEmail } from "./mail.js";
+import { daysFromNow } from "./followUps.js";
 import { addLog } from "./logger.js";
 
 /**
@@ -81,6 +83,7 @@ export async function deliverEmail(storage: UserStorage, emailId: string, source
       sendStatus: "sending",
       sendError: undefined,
       nextSendAt: undefined,
+      sentMessageId: stored.sentMessageId ?? `<${randomUUID()}@${stored.sender.email.split("@")[1] || "localmail"}>`,
       sendAttempts: (stored.sendAttempts || 0) + 1,
       ...(wasScheduled
         ? { folder: "sent", scheduledFor: undefined, scheduleHeld: undefined, date: new Date().toISOString() }
@@ -100,6 +103,7 @@ export async function deliverEmail(storage: UserStorage, emailId: string, source
     addLog(userId, "info", source, `Sending email to ${to} via ${account!.email} (attempt ${email.sendAttempts})...`);
     try {
       await sendSmtpEmail(account!, to, email.subject, email.body, addresses(email.cc), addresses(email.bcc), {
+        messageId: email.sentMessageId,
         inReplyTo: email.inReplyTo,
         references: email.references,
         attachments: readAttachments(storage, email),
@@ -120,7 +124,10 @@ export async function deliverEmail(storage: UserStorage, emailId: string, source
     }
 
     addLog(userId, "success", source, `Email sent to ${to} via ${account!.email}`);
-    await storage.updateEmail(emailId, { sendStatus: "sent" });
+    await storage.updateEmail(emailId, {
+      sendStatus: "sent",
+      ...(email.followUpDays ? { followUpAt: daysFromNow(email.followUpDays) } : {}),
+    });
   } catch (err: any) {
     addLog(userId, "error", source, `Could not record the result of sending an email: ${err.message}`);
   } finally {
