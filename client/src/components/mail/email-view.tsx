@@ -5,7 +5,7 @@ import { reportSendResult } from "@/lib/sendEmail";
 import DOMPurify from "dompurify";
 import {
   Trash2, Archive, Star, Clock, Reply, ReplyAll, Forward, Printer, MoreVertical, X, RefreshCw, Mail,
-  AlertCircle, Loader2, Paperclip, Download, Eye, Code, MailOpen, ShieldCheck, Ban,
+  AlertCircle, Loader2, Paperclip, Download, Eye, Code, MailOpen, ShieldCheck, Ban, AlarmClock,
 } from "lucide-react";
 import { format } from "date-fns";
 import type { Email, Pop3Account, EmailLabel, GeneralSettings } from "@shared/schema";
@@ -14,6 +14,7 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { wrapForwarded } from "@/lib/signature";
 import { RepliedLine } from "@/components/mail/replied";
+import { SnoozeChip, snoozable } from "@/components/mail/snooze";
 import { AttachmentPreview } from "@/components/mail/attachments";
 import { InlineReplyComposer } from "@/components/mail/inline-reply-composer";
 import { LabelPopover } from "@/components/mail/label-controls";
@@ -27,6 +28,7 @@ export function EmailView({
   activeFolder,
   onBack,
   onArchive,
+  onSnooze,
   onDelete,
   onStar,
   onToggleRead,
@@ -54,6 +56,7 @@ export function EmailView({
   activeFolder: string;
   onBack: () => void;
   onArchive: () => void;
+  onSnooze: () => void;
   onDelete: () => void;
   onStar: () => void;
   onToggleRead: () => void;
@@ -343,6 +346,11 @@ export function EmailView({
         <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" onClick={onDelete} title="Delete" data-testid="button-delete">
           <Trash2 className="h-[18px] w-[18px] text-[#5f6368]" />
         </Button>
+        {snoozable([email]).length > 0 && (
+          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" onClick={onSnooze} title={email.folder === "snoozed" ? "Change snooze" : "Snooze"} data-testid="button-snooze">
+            <AlarmClock className="h-[18px] w-[18px] text-[#5f6368]" />
+          </Button>
+        )}
         <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" onClick={onToggleRead} title={email.isUnread ? "Mark as read" : "Mark as unread"} data-testid="button-toggle-read">
           {email.isUnread ? <MailOpen className="h-[18px] w-[18px] text-[#5f6368]" /> : <Mail className="h-[18px] w-[18px] text-[#5f6368]" />}
         </Button>
@@ -492,6 +500,7 @@ export function EmailView({
                 {fullEmail.subject}
               </h1>
               <RepliedLine repliedAt={email.repliedAt} clockFormat={clockFormat} />
+              {email.folder === "snoozed" && <div className="mt-1.5"><SnoozeChip email={email} clockFormat={clockFormat} /></div>}
             </div>
             <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full flex-shrink-0 hover:bg-[#f1f3f4] transition-colors" onClick={onStar} title={email.isStarred ? "Remove star" : "Add star"}>
               <Star className={`h-5 w-5 ${email.isStarred ? "fill-[#f4b400] text-[#f4b400]" : "text-[#c4c7c5]"}`} />

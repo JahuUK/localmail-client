@@ -6,6 +6,7 @@ import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnec
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
 import { deliverEmail, findSendingAccount, isBeingSent, startOutbox, whyAccountCannotSend } from "./outbox.js";
+import { startSnoozeTimer, wakeSnoozed } from "./snooze.js";
 import { addLog, userLogs, type LogEntry } from "./logger.js";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
@@ -213,6 +214,7 @@ async function fetchAndImport(
   const allAccounts = await storage.getAccounts();
   let imported = 0;
   let duplicates = 0;
+  const arrivedIds: string[] = [];
   for (const result of results) {
     if (result.email.messageId && storage.hasMessageId(result.email.messageId)) {
       duplicates++;
@@ -243,6 +245,7 @@ async function fetchAndImport(
     result.email = storage.applyRulesToEmail(result.email);
 
     const created = await storage.createEmail(result.email);
+    arrivedIds.push(created.id);
     if (result.rawAttachments.length > 0) {
       saveAttachmentsToDisk(created.id, result.rawAttachments, storage.getAttachmentsDir());
       addLog(userId, "info", source, `Saved ${result.rawAttachments.length} attachment(s) for "${created.subject}"`);
@@ -254,6 +257,7 @@ async function fetchAndImport(
     // Yield to the event loop between emails so HTTP requests aren't starved.
     await new Promise(resolve => setImmediate(resolve));
   }
+  await wakeSnoozed(storage, arrivedIds);
   await storage.updateAccount(account.id, { lastFetched: new Date().toISOString() });
   const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
   return { imported, skipMsg, interrupted };
@@ -830,6 +834,7 @@ export async function registerRoutes(
     const userId = req.session.userId!;
     const { folder } = req.body;
     if (!folder) return res.status(400).json({ message: "folder is required" });
+    if (folder === "snoozed" && !storage.hasSnoozeTime(req.params.id)) return res.status(400).json({ message: "Choose when it should come back" });
     const before = await storage.getEmail(req.params.id);
     const email = await storage.moveEmail(req.params.id, folder);
     if (!email) return res.status(404).json({ message: "Email not found" });
@@ -892,6 +897,7 @@ export async function registerRoutes(
     const userId = req.session.userId!;
     const { ids, folder } = req.body;
     if (!Array.isArray(ids) || !folder) return res.status(400).json({ message: "ids and folder required" });
+    if (folder === "snoozed" && !ids.every(id => storage.hasSnoozeTime(id))) return res.status(400).json({ message: "Choose when it should come back" });
     const updates: Partial<Email> = { folder };
     if (folder === "trash") {
       updates.trashedAt = new Date().toISOString();
@@ -901,6 +907,19 @@ export async function registerRoutes(
     const moved = await storage.bulkUpdateEmails(ids, updates);
     addLog(userId, "info", "Email", `Moved ${moved} email(s) to ${folder}`);
     res.json({ moved });
+  });
+
+  app.post("/api/emails/batch/snooze", requireAuth, async (req, res) => {
+    const storage = getUserStorage(req);
+    const { ids, until } = req.body || {};
+    const time = new Date(typeof until === "string" ? until : NaN);
+    if (!Array.isArray(ids)) return res.status(400).json({ message: "ids must be an array" });
+    if (Number.isNaN(time.getTime())) return res.status(400).json({ message: "That time is not valid" });
+    if (time.getTime() <= Date.now()) return res.status(400).json({ message: "Choose a time in the future" });
+    const snoozed = await storage.snoozeEmails(ids, time);
+    if (snoozed === 0) return res.status(400).json({ message: "Only mail you received can be snoozed" });
+    addLog(req.session.userId!, "info", "Snooze", `Snoozed ${snoozed} email(s) until ${time.toISOString()}`);
+    res.json({ snoozed });
   });
 
   app.post("/api/emails/batch/read", requireAuth, async (req, res) => {
@@ -1710,6 +1729,7 @@ export async function registerRoutes(
       // Open every mailbox once, so scheduled email goes out without a sign-in.
       for (const user of users) globalStorage.getUserStorage(user.id);
       startOutbox(() => globalStorage.getAllActiveStorages());
+      startSnoozeTimer(() => globalStorage.getAllActiveStorages());
     }).catch(err => console.error("Could not start sending scheduled email:", err));
   }, 2000);
 

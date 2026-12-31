@@ -158,6 +158,16 @@ interface EmailIndex {
   scheduledFor?: string;
   scheduleHeld?: string;
   nextSendAt?: string;
+  snoozedUntil?: string;
+  snoozeReturnedAt?: string;
+}
+
+/** Folders whose mail can't be snoozed, because it would come back to the wrong place. */
+const NOT_SNOOZABLE = ["sent", "drafts", "scheduled", "trash", "spam"];
+
+/** Where an email goes in a list. One back from being snoozed counts as new in the inbox. */
+function listTime(e: EmailIndex): number {
+  return e.folder === "inbox" && e.snoozeReturnedAt ? Math.max(e.dateMs, Date.parse(e.snoozeReturnedAt)) : e.dateMs;
 }
 
 function toIndexEntry(email: Email): EmailIndex {
@@ -185,6 +195,8 @@ function toIndexEntry(email: Email): EmailIndex {
     scheduledFor: email.scheduledFor,
     scheduleHeld: email.scheduleHeld,
     nextSendAt: email.nextSendAt,
+    snoozedUntil: email.snoozedUntil,
+    snoozeReturnedAt: email.snoozeReturnedAt,
   };
 }
 
@@ -577,14 +589,14 @@ export class UserStorage {
     } else if (folder) {
       entries = entries.filter(e => e.folder === folder);
     }
-    entries.sort((a, b) => b.dateMs - a.dateMs);
+    entries.sort((a, b) => listTime(b) - listTime(a));
     return this.toPage(entries, opts);
   }
 
   async getEmailsByLabel(labelId: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
     const entries = Array.from(this.emailIndex.values())
       .filter(e => e.labels?.includes(labelId) && e.folder !== "trash" && e.folder !== "spam");
-    entries.sort((a, b) => b.dateMs - a.dateMs);
+    entries.sort((a, b) => listTime(b) - listTime(a));
     return this.toPage(entries, opts);
   }
 
@@ -661,6 +673,49 @@ export class UserStorage {
       updates.spammedAt = undefined;
     }
     return this.updateEmail(id, updates);
+  }
+
+  /** Hides received emails until a time. Returns how many were snoozed. */
+  async snoozeEmails(ids: string[], until: Date): Promise<number> {
+    let snoozed = 0;
+    for (const id of ids) {
+      const idx = this.emailIndex.get(id);
+      if (!idx || NOT_SNOOZABLE.includes(idx.folder)) continue;
+      if (await this.updateEmail(id, { folder: "snoozed", snoozedUntil: until.toISOString() })) snoozed++;
+    }
+    return snoozed;
+  }
+
+  /** Whether an email has a time to come back at. Without one it would stay in Snoozed for good. */
+  hasSnoozeTime(id: string): boolean {
+    return !!this.emailIndex.get(id)?.snoozedUntil;
+  }
+
+  /**
+   * Puts snoozed emails whose time has come back in the inbox, and those in the
+   * same conversation as newly arrived mail. Returns the subject of each conversation.
+   */
+  async wakeSnoozed(arrivedIds: string[] = []): Promise<string[]> {
+    const snoozed = Array.from(this.emailIndex.values()).filter(e => e.folder === "snoozed" && e.snoozedUntil);
+    if (snoozed.length === 0) return [];
+    const now = Date.now();
+    const { threadIds } = this.getLinks();
+    const answered = new Set(arrivedIds
+      .filter(id => this.emailIndex.get(id)?.folder === "inbox")
+      .map(id => threadIds.get(id)));
+    const waking = snoozed
+      .filter(e => Date.parse(e.snoozedUntil!) <= now || answered.has(threadIds.get(e.id)))
+      .sort((a, b) => b.dateMs - a.dateMs);
+
+    const subjects = new Map<string | undefined, string>();
+    for (const { id, subject } of waking) {
+      const threadId = threadIds.get(id);
+      // Only the newest message of a conversation becomes unread again
+      const unread = subjects.has(threadId) ? {} : { isUnread: true };
+      const updates = { folder: "inbox", snoozedUntil: undefined, snoozeReturnedAt: new Date(now).toISOString(), ...unread };
+      if (await this.updateEmail(id, updates)) subjects.set(threadId, subject);
+    }
+    return Array.from(subjects.values());
   }
 
   async toggleStar(id: string): Promise<Email | undefined> {
@@ -863,7 +918,7 @@ export class UserStorage {
   async getEmailsByAccount(accountEmail: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
     const entries = Array.from(this.emailIndex.values())
       .filter(e => e.accountEmail === accountEmail && e.folder !== "trash" && e.folder !== "spam");
-    entries.sort((a, b) => b.dateMs - a.dateMs);
+    entries.sort((a, b) => listTime(b) - listTime(a));
     return this.toPage(entries, opts);
   }
 

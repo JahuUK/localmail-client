@@ -30,6 +30,12 @@ export const FOLDERS = [
   { id: "spam", label: "Spam", icon: AlertCircle },
 ];
 
+/** When an email counts as having arrived: its date, or when it came back from being snoozed. */
+export function arrivalTime(e: Email): number {
+  const date = new Date(e.date).getTime();
+  return e.folder === "inbox" && e.snoozeReturnedAt ? Math.max(date, new Date(e.snoozeReturnedAt).getTime()) : date;
+}
+
 /** Splits listed emails into conversations, newest first, with each one's messages oldest first. */
 export function groupByThread(emails: Email[]): Email[][] {
   const time = (e: Email) => new Date(e.date).getTime();
@@ -40,7 +46,7 @@ export function groupByThread(emails: Email[]): Email[][] {
     if (thread) thread.push(email);
     else threads.set(key, [email]);
   }
-  const latest = (thread: Email[]) => time(thread[thread.length - 1]);
+  const latest = (thread: Email[]) => Math.max(...thread.map(arrivalTime));
   return Array.from(threads.values()).sort((a, b) => latest(b) - latest(a));
 }
 

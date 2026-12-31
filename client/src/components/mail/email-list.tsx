@@ -2,12 +2,13 @@ import { useState, useRef, useMemo, useEffect } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Trash2, Archive, Star, Clock, Mail, Tag, AlertCircle, ChevronRight, Paperclip, FolderInput,
-  MailOpen, ShieldCheck, Ban,
+  MailOpen, ShieldCheck, Ban, AlarmClock,
 } from "lucide-react";
 import type { Email, EmailLabel, CustomFolder } from "@shared/schema";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { RepliedIcon } from "@/components/mail/replied";
+import { SnoozeChip, snoozable } from "@/components/mail/snooze";
 import { FOLDERS, formatEmailDate } from "@/lib/mail";
 
 function HighlightText({ text, query }: { text: string; query: string }) {
@@ -40,6 +41,7 @@ export function EmailList({
   customFolders,
   activeFolder,
   onArchive,
+  onSnooze,
   onDelete,
   onMarkRead,
   onMoveToFolder,
@@ -66,6 +68,7 @@ export function EmailList({
   customFolders: CustomFolder[];
   activeFolder: string;
   onArchive: (ids: string[]) => void;
+  onSnooze: (emails: Email[]) => void;
   onDelete: (ids: string[]) => void;
   onMarkRead: (ids: string[], isUnread: boolean) => void;
   onMoveToFolder: (ids: string[], folder: string) => void;
@@ -213,6 +216,7 @@ export function EmailList({
                   </div>
                   {/* Row 2: Subject */}
                   <div className={`text-[13.5px] truncate leading-snug ${hasUnread ? "font-semibold text-[#202124]" : "font-normal text-[#3c4043]"}`}>
+                    <SnoozeChip email={latestEmail} clockFormat={clockFormat} />
                     {latestEmail.scheduledFor && latestEmail.folder === "scheduled" && (
                       <span className="inline-flex items-center gap-1 mr-1.5 px-1.5 py-0 rounded text-[10px] font-medium bg-[#e8f0fe] text-[#0b57d0] border border-[#c5d9f7]">
                         <Clock className="h-2.5 w-2.5" />
@@ -309,6 +313,7 @@ export function EmailList({
                       </span>
                     );
                   })()}
+                  <SnoozeChip email={latestEmail} clockFormat={clockFormat} />
                   {latestEmail.sendStatus === "sending" && (
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium flex-shrink-0 bg-[#fef7e0] text-[#b06000] border border-[#f5d565]" data-testid={`status-sending-${latestEmail.id}`}>Sending...</span>
                   )}
@@ -365,7 +370,7 @@ export function EmailList({
               ? "inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto overscroll-contain rounded-t-2xl py-2 [&_button]:py-3"
               : "rounded-lg py-1 min-w-[190px]"
           }`}
-          style={isMobile ? undefined : { left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 380)) }}
+          style={isMobile ? undefined : { left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 416)) }}
           onClick={(e) => e.stopPropagation()}
           data-testid="context-menu"
         >
@@ -386,6 +391,11 @@ export function EmailList({
           ) : (
             <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onArchive(ctxIds); setCtxMenu(null); }} data-testid="ctx-archive">
               <Archive className="h-4 w-4 flex-shrink-0" />Archive
+            </button>
+          )}
+          {snoozable(ctxMenu.thread).length > 0 && (
+            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onSnooze(ctxMenu.thread); setCtxMenu(null); }} data-testid="ctx-snooze">
+              <AlarmClock className="h-4 w-4 flex-shrink-0" />{activeFolder === "snoozed" ? "Change snooze" : "Snooze"}
             </button>
           )}
           {activeFolder !== "spam" && (
