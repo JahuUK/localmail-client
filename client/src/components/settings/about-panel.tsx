@@ -270,7 +270,7 @@ export function AboutPanel() {
   ];
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="px-4 py-5 md:p-8 space-y-6">
       {/* Header */}
       <div className="flex items-start gap-4">
         <div className="w-12 h-12 rounded-xl bg-[#1a73e8] flex items-center justify-center flex-shrink-0">
@@ -278,7 +278,7 @@ export function AboutPanel() {
         </div>
         <div>
           <h2 className="text-xl font-semibold text-[#202124]">LocalMail</h2>
-          <p className="text-xs text-[#5f6368] mt-0.5">Current version: v0.8.5.1</p>
+          <p className="text-xs text-[#5f6368] mt-0.5">Current version: {versions[0].version}</p>
           <p className="text-sm text-[#3c4043] mt-2 leading-relaxed max-w-[560px]">
             A locally-hosted email client, inspired by Gmail, with POP3/IMAP/SMTP support. All emails and settings encrypted at rest.
           </p>

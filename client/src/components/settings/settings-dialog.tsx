@@ -1,27 +1,69 @@
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
-  Trash2, ArrowLeft, Settings, Mail, Pencil, Tag, ChevronRight, Code, Folder, Sun, Shield,
-  HardDrive, ShieldCheck, Bell, Palmtree, Info, PlusCircle, Smartphone,
+  Trash2, ArrowLeft, Settings, Mail, Pencil, ChevronRight, ScrollText, Folder, Sun, Filter,
+  HardDrive, ShieldCheck, Bell, Palmtree, Info,
 } from "lucide-react";
+import type { GeneralSettings } from "@shared/schema";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useCollectionProblems } from "@/lib/collection";
 import { AboutPanel } from "@/components/settings/about-panel";
-import { MyAccountsPanel, AddAccountPanel } from "@/components/settings/account-panels";
+import { AccountsPanel } from "@/components/settings/account-panels";
 import { BackupSettings } from "@/components/settings/backup-settings";
 import { ComposingPanel } from "@/components/settings/composing-panel";
-import { FoldersSettings } from "@/components/settings/folders-settings";
 import {
-  AppearancePanel, NotificationsPanel, VacationPanel, SecurityPanel, MobilePanel, StoragePanel,
+  AppearancePanel, NotificationsPanel, RetentionPanel, SecurityPanel, VacationPanel,
 } from "@/components/settings/general-panels";
-import { LabelsSettings } from "@/components/settings/labels-settings";
 import { LogsPanel } from "@/components/settings/logs-panel";
+import { OrganisePanel } from "@/components/settings/organise-panel";
 import { RulesSettings } from "@/components/settings/rules-settings";
 
-export type SettingsTab =
-  "appearance" | "notifications" | "vacation" | "composing" |
-  "accounts" | "add-account" | "rules" | "labels" | "folders" |
-  "storage" | "backup" | "logs" | "security" | "mobile" | "about";
+// The hints are shown on phones, where the menu fills the screen.
+const GROUPS = [
+  {
+    label: "General",
+    items: [
+      { id: "appearance", label: "Appearance", hint: "Dark mode, time format, email list", icon: Sun, Panel: AppearancePanel },
+      { id: "notifications", label: "Notifications", hint: "New mail alerts, install as an app", icon: Bell, Panel: NotificationsPanel },
+      { id: "security", label: "Privacy & security", hint: "Tracking, links, attachments", icon: ShieldCheck, Panel: SecurityPanel },
+    ],
+  },
+  {
+    label: "Mail",
+    items: [
+      { id: "accounts", label: "Accounts", hint: "Add, edit, automatic collection", icon: Mail, Panel: AccountsPanel },
+      { id: "composing", label: "Composing & signatures", hint: "Send account, undo send, reminders", icon: Pencil, Panel: ComposingPanel },
+      { id: "vacation", label: "Vacation reply", hint: "Automatic answer while you are away", icon: Palmtree, Panel: VacationPanel },
+    ],
+  },
+  {
+    label: "Organising",
+    items: [
+      { id: "organise", label: "Folders & labels", hint: "Create, rename, colours", icon: Folder, Panel: OrganisePanel },
+      { id: "rules", label: "Rules", hint: "Sort incoming mail automatically", icon: Filter, Panel: RulesSettings },
+      { id: "retention", label: "Trash & spam", hint: "How long they are kept", icon: Trash2, Panel: RetentionPanel },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { id: "backup", label: "Backup", hint: "Download, cloud, restore", icon: HardDrive, Panel: BackupSettings },
+      { id: "logs", label: "Logs", hint: "What LocalMail has been doing", icon: ScrollText, Panel: LogsPanel },
+      { id: "about", label: "About", hint: "Version history", icon: Info, Panel: AboutPanel },
+    ],
+  },
+] as const;
+
+const ITEMS = GROUPS.flatMap(g => [...g.items]);
+export type SettingsTab = (typeof ITEMS)[number]["id"];
+
+/** Whether vacation replies are being sent, or will be once their start date comes. */
+function isVacationOn(s: GeneralSettings | undefined): boolean {
+  if (!s?.vacationReplyEnabled) return false;
+  return !s.vacationEndDate || new Date(s.vacationEndDate).setHours(23, 59, 59, 999) >= Date.now();
+}
 
 /** openOn: go straight to this page, instead of the one last looked at. */
 export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; onOpenChange: (v: boolean) => void; openOn?: SettingsTab | null }) {
@@ -35,46 +77,13 @@ export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; 
   }, [open, openOn]);
   useBackToClose(open && isMobile && mobileShowContent, () => setMobileShowContent(false));
 
-  const GROUPS = [
-    {
-      label: "Preferences",
-      items: [
-        { id: "appearance" as const, label: "Appearance", icon: Sun },
-        { id: "notifications" as const, label: "Notifications", icon: Bell },
-        { id: "vacation" as const, label: "Vacation Reply", icon: Palmtree },
-      ],
-    },
-    {
-      label: "Email",
-      items: [
-        { id: "composing" as const, label: "Composing", icon: Pencil },
-        { id: "accounts" as const, label: "My Accounts", icon: Mail },
-        { id: "add-account" as const, label: "Add Account", icon: PlusCircle },
-        { id: "rules" as const, label: "Rules", icon: Shield },
-      ],
-    },
-    {
-      label: "Organisation",
-      items: [
-        { id: "labels" as const, label: "Labels", icon: Tag },
-        { id: "folders" as const, label: "Folders", icon: Folder },
-      ],
-    },
-    {
-      label: "System",
-      items: [
-        { id: "security" as const, label: "Security", icon: ShieldCheck },
-        { id: "mobile" as const, label: "Mobile", icon: Smartphone },
-        { id: "storage" as const, label: "Storage", icon: Trash2 },
-        { id: "backup" as const, label: "Backup", icon: HardDrive },
-        { id: "logs" as const, label: "Logs", icon: Code },
-        { id: "about" as const, label: "About", icon: Info },
-      ],
-    },
-  ];
+  const problems = useCollectionProblems();
+  const settings = useQuery<GeneralSettings>({ queryKey: ["/api/settings"] }).data;
+  const badges: Partial<Record<SettingsTab, { text: string; className: string }>> = {};
+  if (problems.length > 0) badges.accounts = { text: `${problems.length} not collecting`, className: "bg-[#fce8e6] text-[#c5221f]" };
+  if (isVacationOn(settings)) badges.vacation = { text: "On", className: "bg-[#e8f0fe] text-[#0b57d0]" };
 
-  const allItems = GROUPS.flatMap((g): { id: string; label: string }[] => g.items);
-  const activeLabel = allItems.find(i => i.id === activeTab)?.label ?? "Settings";
+  const active = ITEMS.find(i => i.id === activeTab)!;
 
   return (
     <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) setMobileShowContent(false); }}>
@@ -83,7 +92,7 @@ export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; 
         <div className="flex flex-1 min-h-0">
 
           {/* Sidebar — always visible on desktop; on mobile shown only when !mobileShowContent */}
-          <div className={`${mobileShowContent ? "hidden" : "flex"} md:flex w-full md:w-[220px] border-r border-[#e0e0e0] bg-[#f6f8fc] flex-col flex-shrink-0 overflow-y-auto`}>
+          <div className={`${mobileShowContent ? "hidden" : "flex"} md:flex w-full md:w-[240px] border-r border-[#e0e0e0] bg-[#f6f8fc] flex-col flex-shrink-0 overflow-y-auto`}>
             <div className="px-5 py-4 flex items-center gap-2.5 border-b border-[#e0e0e0]">
               <Settings className="h-5 w-5 text-[#1a73e8]" />
               <span className="text-base font-semibold text-[#202124]">Settings</span>
@@ -91,22 +100,30 @@ export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; 
             <nav className="flex-1 py-2">
               {GROUPS.map(group => (
                 <div key={group.label} className="mb-1">
-                  <div className="px-5 py-2 text-[10px] font-bold uppercase tracking-widest text-[#9aa0a6]">
+                  <div className="px-5 pt-2 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#9aa0a6]">
                     {group.label}
                   </div>
                   {group.items.map(item => (
                     <button
                       key={item.id}
                       onClick={() => { setActiveTab(item.id); setMobileShowContent(true); }}
-                      className={`w-full flex items-center gap-3 px-5 py-3 md:py-2.5 text-sm transition-colors text-left rounded-none ${
-                        activeTab === item.id
+                      className={`w-full flex items-center gap-3 px-5 py-2 md:py-2.5 text-sm transition-colors text-left rounded-none ${
+                        activeTab === item.id && !isMobile
                           ? "bg-[#d3e3fd] text-[#001d35] font-medium"
                           : "text-[#444746] hover:bg-[#e8eaed]/70"
                       }`}
                       data-testid={`tab-settings-${item.id}`}
                     >
                       <item.icon className="w-4 h-4 flex-shrink-0" />
-                      <span className="flex-1">{item.label}</span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block">{item.label}</span>
+                        <span className="block text-xs font-normal text-[#5f6368] md:hidden">{item.hint}</span>
+                      </span>
+                      {badges[item.id] && (
+                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full flex-shrink-0 ${badges[item.id]!.className}`} data-testid={`badge-settings-${item.id}`}>
+                          {badges[item.id]!.text}
+                        </span>
+                      )}
                       <ChevronRight className="w-4 h-4 text-[#9aa0a6] md:hidden" />
                     </button>
                   ))}
@@ -116,7 +133,7 @@ export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; 
           </div>
 
           {/* Content area — always visible on desktop; on mobile shown only when mobileShowContent */}
-          <div className={`${mobileShowContent ? "flex" : "hidden"} md:flex flex-1 flex-col min-h-0 bg-white`}>
+          <div className={`${mobileShowContent ? "flex" : "hidden"} md:flex flex-1 flex-col min-h-0 min-w-0 bg-white`}>
             {/* Mobile back header */}
             <div className="flex items-center gap-2 px-4 py-3 border-b border-[#e0e0e0] md:hidden flex-shrink-0">
               <button
@@ -127,24 +144,10 @@ export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; 
               >
                 <ArrowLeft className="h-5 w-5 text-[#5f6368]" />
               </button>
-              <span className="text-base font-semibold text-[#202124]">{activeLabel}</span>
+              <span className="text-base font-semibold text-[#202124]">{active.label}</span>
             </div>
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-              {activeTab === "appearance"    && <AppearancePanel />}
-              {activeTab === "notifications" && <NotificationsPanel />}
-              {activeTab === "vacation"      && <VacationPanel />}
-              {activeTab === "composing"     && <ComposingPanel />}
-              {activeTab === "accounts"      && <MyAccountsPanel />}
-              {activeTab === "add-account"   && <AddAccountPanel />}
-              {activeTab === "rules"         && <RulesSettings />}
-              {activeTab === "labels"        && <LabelsSettings />}
-              {activeTab === "folders"       && <FoldersSettings />}
-              {activeTab === "security"      && <SecurityPanel />}
-              {activeTab === "mobile"        && <MobilePanel />}
-              {activeTab === "storage"       && <StoragePanel />}
-              {activeTab === "backup"        && <BackupSettings />}
-              {activeTab === "logs"          && <LogsPanel />}
-              {activeTab === "about"         && <AboutPanel />}
+            <div key={activeTab} className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              <active.Panel />
             </div>
           </div>
 

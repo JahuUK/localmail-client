@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { ConfirmRemove, SettingsPage } from "@/components/settings/shared";
 
 export function RulesSettings() {
   const queryClient = useQueryClient();
@@ -27,6 +28,8 @@ export function RulesSettings() {
   ];
   const allFolders = [...SYSTEM_FOLDERS, ...customFolders.map(f => ({ id: `custom:${f.id}`, name: f.name }))];
 
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const removing = rules.find(r => r.id === removingId);
   const [showForm, setShowForm] = useState(false);
   const [editingRule, setEditingRule] = useState<EmailRule | null>(null);
   const [ruleName, setRuleName] = useState("");
@@ -107,24 +110,20 @@ export function RulesSettings() {
   const canSave = ruleName.trim() && conditions.every(c => c.value.trim()) && (action !== "move" || targetFolder) && (action !== "label" || targetLabel);
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-base font-medium text-[#202124] mb-1">Email Rules</h3>
-          <p className="text-xs text-[#5f6368]">Automatically sort incoming emails by sender, subject, or recipient. Rules are applied when new mail is fetched.</p>
-        </div>
-        {!showForm && (
-          <div className="flex gap-2">
-            <Button onClick={() => runAllMutation.mutate()} disabled={runAllMutation.isPending || rules.length === 0} variant="outline" className="rounded-full px-4 text-sm" data-testid="button-run-rules">
-              {runAllMutation.isPending ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Running...</> : <><RefreshCw className="w-4 h-4 mr-1" /> Run rules now</>}
-            </Button>
-            <Button onClick={() => setShowForm(true)} className="rounded-full px-4 text-sm" style={{ backgroundColor: "#0b57d0" }} data-testid="button-create-rule">
-              <Plus className="w-4 h-4 mr-1" /> New Rule
-            </Button>
-          </div>
-        )}
-      </div>
-
+    <SettingsPage
+      title="Rules"
+      subtitle="Sort incoming emails automatically by sender, subject or recipient. Rules run when new mail is collected."
+      action={!showForm && (
+        <>
+          <Button onClick={() => runAllMutation.mutate()} disabled={runAllMutation.isPending || rules.length === 0} variant="outline" className="rounded-full px-4 text-sm" data-testid="button-run-rules">
+            {runAllMutation.isPending ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Running...</> : <><RefreshCw className="w-4 h-4 mr-1" /> Run rules now</>}
+          </Button>
+          <Button onClick={() => setShowForm(true)} className="rounded-full px-4 text-sm" style={{ backgroundColor: "#0b57d0" }} data-testid="button-create-rule">
+            <Plus className="w-4 h-4 mr-1" /> New rule
+          </Button>
+        </>
+      )}
+    >
       {showForm && (
         <div className="border border-[#dadce0] rounded-lg p-4 space-y-4 bg-[#fafbfd]">
           <h4 className="text-sm font-medium text-[#202124]">{editingRule ? "Edit Rule" : "New Rule"}</h4>
@@ -142,7 +141,7 @@ export function RulesSettings() {
               </select>
             </div>
             {conditions.map((c, i) => (
-              <div key={i} className="flex items-center gap-2">
+              <div key={i} className="flex flex-wrap items-center gap-2">
                 <select value={c.field} onChange={(e) => updateCondition(i, { field: e.target.value as "from" | "subject" | "to" })} className="text-sm border border-[#dadce0] rounded px-2 py-1.5 bg-white" data-testid={`select-rule-field-${i}`}>
                   <option value="from">From</option>
                   <option value="subject">Subject</option>
@@ -154,7 +153,7 @@ export function RulesSettings() {
                   <option value="startsWith">starts with</option>
                   <option value="endsWith">ends with</option>
                 </select>
-                <Input value={c.value} onChange={(e) => updateCondition(i, { value: e.target.value })} placeholder="Value..." className="flex-1 h-8 text-sm" data-testid={`input-rule-value-${i}`} />
+                <Input value={c.value} onChange={(e) => updateCondition(i, { value: e.target.value })} placeholder="Value..." className="flex-1 basis-[140px] h-8 text-sm" data-testid={`input-rule-value-${i}`} />
                 {conditions.length > 1 && (
                   <button onClick={() => removeCondition(i)} className="p-1 rounded hover:bg-[#f1f3f4] text-[#5f6368]"><X className="h-3.5 w-3.5" /></button>
                 )}
@@ -165,7 +164,7 @@ export function RulesSettings() {
 
           <div className="space-y-2">
             <Label className="text-xs text-[#5f6368]">Then</Label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select value={action} onChange={(e) => setAction(e.target.value as "move" | "label" | "star" | "markRead")} className="text-sm border border-[#dadce0] rounded px-2 py-1.5 bg-white" data-testid="select-rule-action">
                 <option value="move">Move to folder</option>
                 <option value="label">Apply label</option>
@@ -197,8 +196,8 @@ export function RulesSettings() {
 
       <div className="space-y-2">
         {rules.map(rule => (
-          <div key={rule.id} className="flex items-center justify-between p-3 border border-[#dadce0] rounded-lg bg-white group">
-            <div className="flex-1 min-w-0">
+          <div key={rule.id} className="flex items-center justify-between p-3 border border-[#dadce0] rounded-lg bg-white">
+            <div className="flex-1 min-w-0 break-words">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium text-[#202124]">{rule.name}</span>
                 <span className={`text-xs px-1.5 py-0.5 rounded ${rule.enabled ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
@@ -225,8 +224,8 @@ export function RulesSettings() {
               <button onClick={() => updateMutation.mutate({ id: rule.id, updates: { enabled: !rule.enabled } })} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368] transition-colors" title={rule.enabled ? "Disable" : "Enable"}>
                 {rule.enabled ? <Eye className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
               </button>
-              <button onClick={() => openEdit(rule)} className="opacity-0 group-hover:opacity-100 p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"><Pencil className="h-3.5 w-3.5" /></button>
-              <button onClick={() => deleteMutation.mutate(rule.id)} className="opacity-0 group-hover:opacity-100 p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368] hover:text-red-500"><Trash2 className="h-3.5 w-3.5" /></button>
+              <button onClick={() => openEdit(rule)} className="p-2 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Edit" aria-label="Edit"><Pencil className="h-3.5 w-3.5" /></button>
+              <button onClick={() => setRemovingId(rule.id)} className="p-2 rounded hover:bg-[#f1f3f4] text-[#5f6368] hover:text-red-500" title="Delete" aria-label="Delete" data-testid={`button-delete-rule-${rule.id}`}><Trash2 className="h-3.5 w-3.5" /></button>
             </div>
           </div>
         ))}
@@ -234,6 +233,14 @@ export function RulesSettings() {
           <p className="text-sm text-[#5f6368] py-4 text-center">No rules yet. Create one to automatically sort your incoming emails.</p>
         )}
       </div>
-    </div>
+
+      <ConfirmRemove
+        title={removing ? `Delete the rule "${removing.name}"?` : null}
+        description="Emails it has already sorted stay where they are."
+        action="Delete rule"
+        onConfirm={() => { if (removing) deleteMutation.mutate(removing.id); }}
+        onClose={() => setRemovingId(null)}
+      />
+    </SettingsPage>
   );
 }

@@ -5,10 +5,9 @@ import DOMPurify from "dompurify";
 import { X, Bold, Italic, Underline, List, Link as LinkIcon } from "lucide-react";
 import type { Pop3Account, MailAccount } from "@shared/schema";
 import { Separator } from "@/components/ui/separator";
-import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { isBlankSignature } from "@/lib/signature";
-import { PILL, useSettingsPanel, PanelHeader, SettingSection } from "@/components/settings/shared";
+import { PILL, useSettingsPanel, SettingSection, SettingsLoading, SettingsPage } from "@/components/settings/shared";
 
 function DefaultSendAccountSetting({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const accountsQuery = useQuery<Pop3Account[]>({
@@ -19,7 +18,6 @@ function DefaultSendAccountSetting({ value, onChange }: { value: string; onChang
   if (smtpAccounts.length === 0) {
     return (
       <div className="space-y-1.5">
-        <Label className="text-xs text-[#5f6368]">Default send account</Label>
         <p className="text-xs text-[#5f6368]">No accounts with SMTP configured. Add SMTP details to an account to send emails.</p>
       </div>
     );
@@ -27,11 +25,11 @@ function DefaultSendAccountSetting({ value, onChange }: { value: string; onChang
 
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs text-[#5f6368]">Default send account</Label>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-full border border-[#dadce0] rounded-lg p-2.5 text-sm outline-none focus:border-[#0b57d0] bg-white"
+        aria-label="Default send account"
         data-testid="select-default-send-account"
       >
         <option value="__smart__">Smart match — reply from the account the email was received on</option>
@@ -297,14 +295,19 @@ function SignatureSettings({ defaultSignature, onDefaultChange }: { defaultSigna
 
 export function ComposingPanel() {
   const { s, update, isPending } = useSettingsPanel();
-  if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
+  if (!s) return <SettingsLoading />;
 
   return (
-    <div className="p-8 max-w-[700px] space-y-7">
-      <PanelHeader title="Composing" subtitle="Customise how you write and send emails" isPending={isPending} />
+    <SettingsPage title="Composing & signatures" subtitle="How you write and send emails" isPending={isPending}>
 
       <SettingSection label="Default send account" description="Pre-selected when you open a new compose window">
         <DefaultSendAccountSetting value={s.defaultSendAccountId || ""} onChange={(id) => update({ defaultSendAccountId: id })} />
+      </SettingSection>
+
+      <Separator />
+
+      <SettingSection label="Email signatures" description="Added to new emails, replies and forwards. Changing the From account while you write swaps the signature too.">
+        <SignatureSettings defaultSignature={s.signature || ""} onDefaultChange={(html) => update({ signature: html })} />
       </SettingSection>
 
       <Separator />
@@ -343,12 +346,6 @@ export function ComposingPanel() {
           ))}
         </div>
       </SettingSection>
-
-      <Separator />
-
-      <SettingSection label="Email signatures" description="Added to new emails, replies and forwards. Changing the From account while you write swaps the signature too.">
-        <SignatureSettings defaultSignature={s.signature || ""} onDefaultChange={(html) => update({ signature: html })} />
-      </SettingSection>
-    </div>
+    </SettingsPage>
   );
 }
