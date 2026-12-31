@@ -2,6 +2,7 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { globalStorage, verifyPassword, rehashIfNeeded, type UserStorage } from "./storage";
 import { blockTrackingPixels } from "./trackingPixels";
+import { looksLikeHtml } from "@shared/html";
 import { insertMailAccountSchema, composeEmailSchema, composeAttachmentSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
 import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, deleteAttachmentFile, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
@@ -479,6 +480,18 @@ async function runManualFetchJob(
   }
 }
 
+/** The email as it may be shown: without its tracking pixels, unless the user allows those. */
+async function withoutTrackers(userId: string, email: Email): Promise<Email> {
+  const settings = await globalStorage.getUserStorage(userId).getSettings();
+  // Some senders put their HTML where the plain text belongs, and it is shown as HTML
+  const field = email.bodyHtml ? "bodyHtml" : looksLikeHtml(email.body || "") ? "body" : undefined;
+  if (settings.blockTrackingPixels === false || !field) return email;
+  const { html, count, loadsPictures } = blockTrackingPixels(email[field]!);
+  if (count === 0) return email;
+  addLog(userId, "info", "Privacy", `Blocked ${count} tracking pixel${count !== 1 ? "s" : ""} from ${email.sender.email} — "${email.subject}"`);
+  return { ...email, [field]: html, trackingPixelsBlocked: count, loadsPictures };
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -721,15 +734,7 @@ export async function registerRoutes(
     const email = await storage.getEmail(req.params.id);
     if (!email) return res.status(404).json({ message: "Email not found" });
     email.repliedAt = storage.getRepliedAt(email.messageId);
-    const settings = await storage.getSettings();
-    if (settings.blockTrackingPixels !== false && email.bodyHtml) {
-      const { html, count } = blockTrackingPixels(email.bodyHtml);
-      if (count > 0) {
-        addLog(userId, "info", "Privacy", `Blocked ${count} tracking pixel${count !== 1 ? "s" : ""} from ${email.sender.email} — "${email.subject}"`);
-        return res.json({ ...email, bodyHtml: html, trackingPixelsBlocked: count });
-      }
-    }
-    res.json(email);
+    res.json(await withoutTrackers(userId, email));
   });
 
   app.get("/api/emails/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
@@ -1561,7 +1566,7 @@ export async function registerRoutes(
           ? ` (only inline images found — file attachments may be missing from this email on the server)`
           : " (no attachments found on server)";
       addLog(userId, "success", "Re-download", `Re-downloaded "${email.subject}"${attMsg}`);
-      res.json({ message: `Email re-downloaded successfully${attMsg}`, email: updated });
+      res.json({ message: `Email re-downloaded successfully${attMsg}`, email: updated && await withoutTrackers(userId, updated) });
     } catch (err: any) {
       addLog(userId, "error", "Re-download", `Re-download failed for "${email.subject}": ${err.message}`);
       res.status(500).json({ message: `Re-download failed: ${err.message}` });

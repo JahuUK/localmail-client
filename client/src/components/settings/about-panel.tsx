@@ -84,6 +84,7 @@ export function AboutPanel() {
             "Restoring a backup did not bring everything back, and failed on a new installation",
             "Some pictures and links in emails were broken, and some mail lost its £ signs and accents",
             "The container log included the contents of emails",
+            "Several kinds of tracking pixel got past the blocking, and the notice promised more privacy than it could",
           ],
         },
       ],

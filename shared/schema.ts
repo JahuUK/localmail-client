@@ -73,6 +73,8 @@ export const emailSchema = z.object({
   /** When the user last replied to this. Worked out when reading mail, never stored. */
   repliedAt: z.string().optional(),
   trackingPixelsBlocked: z.number().optional(),
+  /** Whether an email with blocked tracking pixels still loads other pictures from the internet. */
+  loadsPictures: z.boolean().optional(),
   /** When a snoozed email comes back. Only counts while it is in the "snoozed" folder; kept after that so a move can be undone. */
   snoozedUntil: z.string().optional(),
   /** When it last came back from being snoozed. It is listed by this time while it is in the inbox. */
