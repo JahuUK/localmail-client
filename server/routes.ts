@@ -2,10 +2,10 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { globalStorage, verifyPassword, rehashIfNeeded, type UserStorage } from "./storage";
 import { insertMailAccountSchema, composeEmailSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
-import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath } from "./mail";
-import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime } from "./backup";
-import { startImapIdleSession, stopImapIdleSession } from "./imapIdle.js";
-import { enqueueSend } from "./sendQueue.js";
+import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
+import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
+import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
+import { deliverEmail, findSendingAccount, isBeingSent, startOutbox, whyAccountCannotSend } from "./outbox.js";
 import { addLog, userLogs, type LogEntry } from "./logger.js";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
@@ -313,32 +313,80 @@ function stopAutoFetch(userId: string, accountId: string) {
   }
 }
 
-async function initScheduledBackups() {
-  const users = await globalStorage.getAllUsers();
-  for (const user of users) {
-    try {
-      const storage = globalStorage.getUserStorage(user.id);
-      const config = storage.getDecryptedBackupConfig();
-      if (config && config.enabled && config.schedule !== "manual") {
-        startScheduledBackup(
-          user.id,
-          config,
-          (level, message) => { addLog(user.id, level as any, "Backup", message); },
-          async (success, message) => {
-            try {
-              const existing = storage.getBackupConfig();
-              if (existing) {
-                existing.lastBackup = new Date().toISOString();
-                existing.lastBackupStatus = success ? "success" : "failed";
-                existing.lastBackupMessage = message;
-                await storage.updateBackupConfig(existing);
-              }
-            } catch {}
-          }
-        );
-      }
-    } catch {}
+/** Records a backup's result. lastBackup only moves on success, because the schedule counts from it. */
+async function recordBackupResult(storage: UserStorage, success: boolean, message: string) {
+  const config = storage.getBackupConfig();
+  if (!config) return;
+  if (success) config.lastBackup = new Date().toISOString();
+  config.lastBackupStatus = success ? "success" : "failed";
+  config.lastBackupMessage = message;
+  await storage.updateBackupConfig(config);
+}
+
+/** Starts, restarts or stops a user's backup schedule to match the saved settings. */
+function applyBackupSchedule(userId: string) {
+  const storage = globalStorage.getUserStorage(userId);
+  const config = storage.getDecryptedBackupConfig();
+  if (!config?.enabled || config.schedule === "manual") {
+    stopScheduledBackup(userId);
+    return;
   }
+  startScheduledBackup(
+    userId,
+    config,
+    (level, message) => { addLog(userId, level as any, "Backup", message); },
+    (success, message) => recordBackupResult(storage, success, message),
+    () => storage.flush(),
+  );
+}
+
+async function initScheduledBackups() {
+  for (const user of await globalStorage.getAllUsers()) {
+    try {
+      applyBackupSchedule(user.id);
+    } catch (err: any) {
+      addLog(user.id, "error", "Backup", `Could not start the backup schedule: ${err.message}`);
+    }
+  }
+}
+
+/** Starts mail collection for all of a user's accounts. Returns the stagger for the next user. */
+async function startCollecting(userId: string, staggerMs = 0): Promise<number> {
+  const accounts = await globalStorage.getUserStorage(userId).getAccounts();
+  for (const account of accounts) {
+    if (account.autoFetchEnabled === false) continue;
+    // Stagger each account's first fetch by 10 s so all timers don't
+    // fire simultaneously and pile CPU work into a single spike.
+    setTimeout(() => startAutoFetch(userId, account.id, account.autoFetchInterval || 30), staggerMs);
+    staggerMs += 10_000;
+    // Start an IMAP IDLE connection so new mail triggers an instant fetch
+    // rather than waiting for the next polling interval.
+    if ((account.protocol || "pop3") === "imap") {
+      startImapIdleSession(account, userId, (acctId, uid) => {
+        runFetchCycle(uid, acctId, "IDLE fetch").catch(() => {});
+      });
+    }
+  }
+  return staggerMs;
+}
+
+/** Restores a backup and makes the running app use it. */
+async function restoreForUser(userId: string, zipPath: string, name: string) {
+  const oldAccounts = await globalStorage.getUserStorage(userId).getAccounts();
+  const result = await restoreBackup(userId, zipPath);
+  if (result.success) {
+    for (const account of oldAccounts) stopAutoFetch(userId, account.id);
+    stopAllImapIdleSessionsForUser(userId);
+    const accounts = await globalStorage.getUserStorage(userId).getAccounts();
+    // Mail that arrived after the backup was made has to be collected again.
+    for (const account of accounts) forgetDownloadedMessages(account.id);
+    await startCollecting(userId);
+    applyBackupSchedule(userId);
+    addLog(userId, "success", "Backup", `Restored from "${name}". ${result.message}`);
+  } else {
+    addLog(userId, "error", "Backup", `Restore failed: ${result.message}`);
+  }
+  return result;
 }
 
 async function initAutoFetchForAllUsers() {
@@ -346,24 +394,7 @@ async function initAutoFetchForAllUsers() {
   let staggerMs = 0;
   for (const user of users) {
     try {
-      const storage = globalStorage.getUserStorage(user.id);
-      const accounts = await storage.getAccounts();
-      for (const account of accounts) {
-        if (account.autoFetchEnabled !== false) {
-          const interval = account.autoFetchInterval || 30;
-          // Stagger each account's first fetch by 10 s so all timers don't
-          // fire simultaneously and pile CPU work into a single spike.
-          setTimeout(() => startAutoFetch(user.id, account.id, interval), staggerMs);
-          staggerMs += 10_000;
-          // Start an IMAP IDLE connection so new mail triggers an instant fetch
-          // rather than waiting for the next polling interval.
-          if ((account.protocol || "pop3") === "imap") {
-            startImapIdleSession(account, user.id, (acctId, uid) => {
-              runFetchCycle(uid, acctId, "IDLE fetch").catch(() => {});
-            });
-          }
-        }
-      }
+      staggerMs = await startCollecting(user.id, staggerMs);
     } catch {}
   }
 }
@@ -935,25 +966,30 @@ export async function registerRoutes(
     if (!parsed.success) return res.status(400).json({ message: parsed.error.message });
 
     const { to, subject, body, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor } = parsed.data;
-    let senderEmail = "me@localmail.app";
-    let senderName = "Me";
-    let account: any = null;
+    if (!accountId) return res.status(400).json({ message: "Choose an account to send from. Nothing was sent." });
+    const account = await storage.getAccount(accountId);
+    if (!account) return res.status(404).json({ message: "Account not found. Nothing was sent." });
+    const accountProblem = whyAccountCannotSend(account);
+    if (accountProblem) return res.status(400).json({ message: `${accountProblem}. Nothing was sent.` });
 
-    if (accountId) {
-      account = await storage.getAccount(accountId);
-      if (!account) return res.status(404).json({ message: "Account not found" });
-      senderEmail = account.email;
-      senderName = account.name;
+    const sendTime = scheduledFor ? new Date(scheduledFor) : undefined;
+    if (sendTime && Number.isNaN(sendTime.getTime())) return res.status(400).json({ message: "The scheduled time is not valid" });
+
+    let files: ParsedAttachment[];
+    try {
+      files = (composeAttachments || []).map(decodeAttachment);
+    } catch (err: any) {
+      return res.status(400).json({ message: `${err.message}. Nothing was sent.` });
     }
 
     const toRecipients = to.split(",").map(e => e.trim()).filter(Boolean).map(e => ({ name: e, email: e }));
     const ccRecipients = cc ? cc.split(",").map(e => e.trim()).filter(Boolean).map(e => ({ name: e, email: e })) : [];
     const bccRecipients = bcc ? bcc.split(",").map(e => e.trim()).filter(Boolean).map(e => ({ name: e, email: e })) : [];
 
-    const isScheduled = !!scheduledFor;
+    if (toRecipients.length === 0) return res.status(400).json({ message: "Add at least one recipient" });
     const isHtmlBody = /<[a-z][\s\S]*>/i.test(body);
     const email = await storage.createEmail({
-      sender: { name: senderName, email: senderEmail },
+      sender: { name: account.name, email: account.email },
       to: toRecipients,
       cc: ccRecipients.length > 0 ? ccRecipients : undefined,
       bcc: bccRecipients.length > 0 ? bccRecipients : undefined,
@@ -964,41 +1000,29 @@ export async function registerRoutes(
       date: new Date().toISOString(),
       isUnread: false,
       isStarred: false,
-      folder: isScheduled ? "scheduled" : "sent",
+      folder: sendTime ? "scheduled" : "sent",
       labels: [],
-      accountEmail: accountId ? senderEmail : undefined,
-      sendStatus: (!isScheduled && account) ? "sending" : undefined,
-      scheduledFor: isScheduled ? new Date(scheduledFor).toISOString() : undefined,
+      accountEmail: account.email,
+      sendAccountId: account.id,
+      inReplyTo,
+      references,
+      attachments: files.length > 0 ? files.map(({ content, ...info }) => info) : undefined,
+      sendStatus: sendTime ? undefined : "sending",
+      scheduledFor: sendTime?.toISOString(),
     });
+    try {
+      saveAttachmentsToDisk(email.id, files, storage.getAttachmentsDir());
+    } catch (err) {
+      await storage.deleteEmail(email.id);
+      throw err;
+    }
 
     res.json(email);
 
-    if (isScheduled) {
-      addLog(userId, "info", "Compose", `Email to ${to} scheduled for ${scheduledFor}`);
-    } else if (account) {
-      addLog(userId, "info", "SMTP send", `Sending email to ${to} via ${account.email}...`);
-      sendSmtpEmail(account, to, subject, body, cc, bcc, { inReplyTo, references, attachments: composeAttachments })
-        .then(async () => {
-          addLog(userId, "success", "SMTP send", `Email sent to ${to} via ${account.email}`);
-          await storage.updateEmail(email.id, { sendStatus: "sent" });
-        })
-        .catch(async (err: any) => {
-          addLog(userId, "warn", "SMTP send", `Initial send failed, queuing for retry: ${err.message}`);
-          enqueueSend(
-            userId, account, to, subject, body, cc, bcc,
-            { inReplyTo, references, attachments: composeAttachments },
-            async () => {
-              addLog(userId, "success", "SMTP send", `Retry succeeded for email to ${to}`);
-              await storage.updateEmail(email.id, { sendStatus: "sent" });
-            },
-            async (retryErr: Error) => {
-              addLog(userId, "error", "SMTP send", `All retries failed for ${to}: ${retryErr.message}`);
-              await storage.updateEmail(email.id, { sendStatus: "failed", sendError: retryErr.message });
-            },
-          );
-        });
+    if (sendTime) {
+      addLog(userId, "info", "Compose", `Email to ${to} scheduled for ${sendTime.toISOString()}`);
     } else {
-      addLog(userId, "info", "Compose", `Email composed to ${to} (local only, no SMTP account)`);
+      await deliverEmail(storage, email.id);
     }
   });
 
@@ -1007,7 +1031,7 @@ export async function registerRoutes(
     const email = await storage.getEmail(req.params.id);
     if (!email) return res.status(404).json({ message: "Email not found" });
     if (email.folder !== "scheduled") return res.status(400).json({ message: "Email is not scheduled" });
-    await storage.updateEmail(email.id, { folder: "drafts", scheduledFor: undefined });
+    await storage.updateEmail(email.id, { folder: "drafts", scheduledFor: undefined, scheduleHeld: undefined });
     res.json({ message: "Schedule cancelled, moved to Drafts" });
   });
 
@@ -1055,35 +1079,22 @@ export async function registerRoutes(
     }
   });
 
+  // Sends a failed, waiting or scheduled email now.
   app.post("/api/emails/:id/retry-send", requireAuth, async (req, res) => {
     const storage = getUserStorage(req);
-    const userId = req.session.userId!;
     const email = await storage.getEmail(req.params.id);
     if (!email) return res.status(404).json({ message: "Email not found" });
-    if (email.sendStatus !== "failed" && email.sendStatus !== "sending") return res.status(400).json({ message: "Email is not in a failed or sending state" });
-    if (!email.accountEmail) return res.status(400).json({ message: "No account associated with this email" });
+    const waiting = email.folder === "scheduled" || email.sendStatus === "failed" || email.sendStatus === "sending";
+    if (!waiting) return res.status(400).json({ message: "This email is not waiting to be sent" });
+    if (isBeingSent(email.id)) return res.status(409).json({ message: "This email is being sent right now" });
 
-    const accounts = await storage.getAccounts();
-    const account = accounts.find(a => a.email === email.accountEmail);
-    if (!account) return res.status(404).json({ message: "Associated mail account not found" });
+    const problem = whyAccountCannotSend(await findSendingAccount(storage, email));
+    if (problem) return res.status(400).json({ message: problem });
 
-    await storage.updateEmail(email.id, { sendStatus: "sending", sendError: undefined });
-    res.json({ message: "Retrying send..." });
-
-    const toStr = email.to.map(t => t.email).join(", ");
-    const ccStr = email.cc?.map(t => t.email).join(", ");
-    const bccStr = email.bcc?.map(t => t.email).join(", ");
-
-    addLog(userId, "info", "SMTP send", `Retrying send to ${toStr} via ${account.email}...`);
-    sendSmtpEmail(account, toStr, email.subject, email.body, ccStr, bccStr)
-      .then(async () => {
-        addLog(userId, "success", "SMTP send", `Email sent to ${toStr} via ${account.email}`);
-        await storage.updateEmail(email.id, { sendStatus: "sent" });
-      })
-      .catch(async (err: any) => {
-        addLog(userId, "error", "SMTP send", `Retry failed to ${toStr}: ${err.message}`);
-        await storage.updateEmail(email.id, { sendStatus: "failed", sendError: err.message });
-      });
+    // A retry by hand starts a new round of automatic attempts.
+    await storage.updateEmail(email.id, { sendAttempts: 0 });
+    res.json({ message: "Sending..." });
+    await deliverEmail(storage, email.id);
   });
 
   const parseDraftRecipients = (val: any) => {
@@ -1579,32 +1590,15 @@ export async function registerRoutes(
       if (incoming.s3?.secretAccessKey === "UNCHANGED" && existing.s3) incoming.s3.secretAccessKey = existing.s3.secretAccessKey;
       if (incoming.azure?.connectionString === "UNCHANGED" && existing.azure) incoming.azure.connectionString = existing.azure.connectionString;
       if (incoming.gcp?.keyJson === "UNCHANGED" && existing.gcp) incoming.gcp.keyJson = existing.gcp.keyJson;
+      // The form does not send these. Without them the schedule would start over.
+      incoming.lastBackup = existing.lastBackup;
+      incoming.lastBackupStatus = existing.lastBackupStatus;
+      incoming.lastBackupMessage = existing.lastBackupMessage;
     }
     await storage.updateBackupConfig(incoming);
     addLog(userId, "info", "Backup", `Backup configuration updated (${parsed.data.provider.toUpperCase()})`);
 
-    const decrypted = storage.getDecryptedBackupConfig();
-    if (decrypted && decrypted.enabled && decrypted.schedule !== "manual") {
-      startScheduledBackup(
-        userId,
-        decrypted,
-        (level, message) => { addLog(userId, level as any, "Backup", message); },
-        async (success, message) => {
-          try {
-            const existing = storage.getBackupConfig();
-            if (existing) {
-              existing.lastBackup = new Date().toISOString();
-              existing.lastBackupStatus = success ? "success" : "failed";
-              existing.lastBackupMessage = message;
-              await storage.updateBackupConfig(existing);
-            }
-          } catch {}
-        }
-      );
-    } else {
-      stopScheduledBackup(userId);
-    }
-
+    applyBackupSchedule(userId);
     res.json({ message: "Backup configuration saved" });
   });
 
@@ -1625,25 +1619,13 @@ export async function registerRoutes(
     const decrypted = storage.getDecryptedBackupConfig();
     if (!decrypted) return res.status(400).json({ message: "No backup configuration found" });
     addLog(userId, "info", "Backup", `Starting manual backup to ${decrypted.provider.toUpperCase()}...`);
+    storage.flush();
     const result = await runBackup(userId, decrypted);
-    if (result.success) {
-      addLog(userId, "success", "Backup", `Manual backup completed: ${result.message} (${result.fileName})`);
-      const existing = storage.getBackupConfig();
-      if (existing) {
-        existing.lastBackup = new Date().toISOString();
-        existing.lastBackupStatus = "success";
-        existing.lastBackupMessage = result.message;
-        await storage.updateBackupConfig(existing);
-      }
-    } else {
-      addLog(userId, "error", "Backup", `Manual backup failed: ${result.message}`);
-      const existing = storage.getBackupConfig();
-      if (existing) {
-        existing.lastBackupStatus = "failed";
-        existing.lastBackupMessage = result.message;
-        await storage.updateBackupConfig(existing);
-      }
-    }
+    addLog(userId, result.success ? "success" : "error", "Backup",
+      result.success ? `Manual backup completed: ${result.message} (${result.fileName})` : `Manual backup failed: ${result.message}`);
+    await recordBackupResult(storage, result.success, result.message);
+    // The next scheduled backup counts from this one.
+    if (result.success) applyBackupSchedule(userId);
     res.json(result);
   });
 
@@ -1652,14 +1634,19 @@ export async function registerRoutes(
     const userId = req.session.userId!;
     const decrypted = storage.getDecryptedBackupConfig();
     if (!decrypted) return res.json([]);
-    const backups = await listBackups(decrypted, userId);
-    res.json(backups);
+    const backups = await listBackups(decrypted);
+    // Include backups made under another user ID, which is what this user had if
+    // the app was reinstalled, but not those of the other users here.
+    const users = await globalStorage.getAllUsers();
+    const others = new Set(users.map(u => u.id).filter(id => id !== userId));
+    res.json(backups.filter(b => !others.has(getBackupOwner(b.name) ?? "")));
   });
 
   app.get("/api/backup/local/download", requireAuth, backupLimiter, async (req, res) => {
     const userId = req.session.userId!;
     try {
       addLog(userId, "info", "Backup", "Creating local backup archive...");
+      getUserStorage(req).flush();
       const archivePath = await createBackupArchive(userId);
       const now = new Date();
       const dateStr = now.toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -1681,7 +1668,7 @@ export async function registerRoutes(
 
   const uploadDir = resolve("data/.tmp");
   if (!existsSync(uploadDir)) mkdirSync(uploadDir, { recursive: true });
-  const upload = multer({ dest: uploadDir, limits: { fileSize: 500 * 1024 * 1024 } });
+  const upload = multer({ dest: uploadDir, limits: { fileSize: 2 * 1024 * 1024 * 1024 - 1 } });
 
   app.post("/api/backup/local/restore", requireAuth, backupLimiter, upload.single("backup"), async (req, res) => {
     const userId = req.session.userId!;
@@ -1694,9 +1681,7 @@ export async function registerRoutes(
     }
     try {
       addLog(userId, "info", "Backup", `Restoring from uploaded file: ${req.file.originalname}`);
-      const result = await restoreBackup(userId, safeFilePath);
-      addLog(userId, result.success ? "success" : "error", "Backup", result.success ? `Restored from "${req.file.originalname}"` : `Restore failed: ${result.message}`);
-      res.json(result);
+      res.json(await restoreForUser(userId, safeFilePath, req.file.originalname));
     } catch (err: any) {
       try { unlinkSync(safeFilePath); } catch {}
       addLog(userId, "error", "Backup", `Local restore failed: ${err.message}`);
@@ -1708,61 +1693,29 @@ export async function registerRoutes(
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
     const { fileName } = req.body;
-    if (!fileName) return res.status(400).json({ message: "fileName required" });
+    if (typeof fileName !== "string" || !getBackupOwner(fileName)) return res.status(400).json({ message: "Not a LocalMail backup file" });
     const decrypted = storage.getDecryptedBackupConfig();
     if (!decrypted) return res.status(400).json({ message: "No backup configuration found" });
     addLog(userId, "info", "Backup", `Starting restore from "${fileName}"...`);
-    const zipPath = await downloadBackup(decrypted, fileName);
-    if (!zipPath) {
-      addLog(userId, "error", "Backup", `Failed to download backup "${fileName}"`);
-      return res.status(500).json({ message: "Failed to download backup file" });
+    let zipPath: string;
+    try {
+      zipPath = await downloadBackup(decrypted, fileName);
+    } catch (err: any) {
+      addLog(userId, "error", "Backup", `Failed to download backup "${fileName}": ${err.message}`);
+      return res.status(500).json({ message: `Could not download the backup: ${err.message}` });
     }
-    const result = await restoreBackup(userId, zipPath);
-    addLog(userId, result.success ? "success" : "error", "Backup", result.success ? `Restored from "${fileName}"` : `Restore failed: ${result.message}`);
-    res.json(result);
+    res.json(await restoreForUser(userId, zipPath, fileName));
   });
-
-  function startScheduledEmailProcessor() {
-    setInterval(async () => {
-      const now = new Date().toISOString();
-      const allStorages = globalStorage.getAllActiveStorages();
-      for (const storage of allStorages) {
-        try {
-          const { emails: scheduled } = await storage.getEmails("scheduled");
-          const due = scheduled.filter(e => e.scheduledFor && e.scheduledFor <= now);
-          for (const email of due) {
-            if (!email.accountEmail) {
-              await storage.updateEmail(email.id, { folder: "sent", scheduledFor: undefined });
-              continue;
-            }
-            const accounts = await storage.getAccounts();
-            const account = accounts.find(a => a.email === email.accountEmail);
-            if (!account) {
-              await storage.updateEmail(email.id, { folder: "sent", scheduledFor: undefined });
-              continue;
-            }
-            await storage.updateEmail(email.id, { sendStatus: "sending" });
-            const toStr = email.to.map(t => t.email).join(", ");
-            const ccStr = email.cc?.map(t => t.email).join(", ");
-            const bccStr = email.bcc?.map(t => t.email).join(", ");
-            sendSmtpEmail(account, toStr, email.subject, email.body, ccStr, bccStr)
-              .then(async () => {
-                await storage.updateEmail(email.id, { folder: "sent", scheduledFor: undefined, sendStatus: "sent" });
-              })
-              .catch(async (err: any) => {
-                await storage.updateEmail(email.id, { folder: "sent", scheduledFor: undefined, sendStatus: "failed", sendError: err.message });
-              });
-          }
-        } catch (_) {}
-      }
-    }, 60000);
-  }
 
   setTimeout(() => {
     initAutoFetchForAllUsers();
     startTrashPurgeTimer();
     initScheduledBackups();
-    startScheduledEmailProcessor();
+    globalStorage.getAllUsers().then(users => {
+      // Open every mailbox once, so scheduled email goes out without a sign-in.
+      for (const user of users) globalStorage.getUserStorage(user.id);
+      startOutbox(() => globalStorage.getAllActiveStorages());
+    }).catch(err => console.error("Could not start sending scheduled email:", err));
   }, 2000);
 
   return httpServer;

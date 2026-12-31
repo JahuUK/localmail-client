@@ -1,6 +1,6 @@
 import { type Email, type InsertEmail, type MailAccount, type InsertMailAccount, type User, type InsertUser, type EmailLabel, type InsertLabel, type GeneralSettings, type CustomFolder, type InsertCustomFolder, type EmailRule, type InsertEmailRule, type BackupConfig } from "@shared/schema";
 import { randomUUID } from "crypto";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync, unlinkSync, rmSync } from "fs";
+import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync, renameSync, readdirSync, unlinkSync, rmSync } from "fs";
 import { dirname, join } from "path";
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
@@ -105,6 +105,20 @@ export async function rehashIfNeeded(password: string, currentHash: string): Pro
   return null;
 }
 
+/** Whether a stored email file can be read with the current encryption key. */
+export function canReadEmailFile(raw: string): boolean {
+  try {
+    return typeof JSON.parse(isEncrypted(raw) ? decryptString(raw) : raw).id === "string";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a stored password can be read with the current encryption key. */
+export function canReadSecret(value: string): boolean {
+  return !isEncrypted(value) || decryptString(value) !== value;
+}
+
 interface EmailIndex {
   id: string;
   sender: { name: string; email: string };
@@ -124,6 +138,35 @@ interface EmailIndex {
   messageId?: string;
   sendStatus?: "sending" | "sent" | "failed";
   sendError?: string;
+  scheduledFor?: string;
+  scheduleHeld?: string;
+  nextSendAt?: string;
+}
+
+function toIndexEntry(email: Email): EmailIndex {
+  return {
+    id: email.id,
+    sender: email.sender,
+    to: email.to,
+    subject: email.subject,
+    snippet: email.snippet,
+    date: email.date,
+    dateMs: email.date ? new Date(email.date).getTime() : 0,
+    isUnread: email.isUnread,
+    isStarred: email.isStarred,
+    folder: email.folder,
+    labels: email.labels,
+    hasAttachments: !!(email.attachments && email.attachments.length > 0),
+    accountEmail: email.accountEmail,
+    trashedAt: email.trashedAt,
+    spammedAt: email.spammedAt,
+    messageId: email.messageId,
+    sendStatus: email.sendStatus,
+    sendError: email.sendError,
+    scheduledFor: email.scheduledFor,
+    scheduleHeld: email.scheduleHeld,
+    nextSendAt: email.nextSendAt,
+  };
 }
 
 interface UserMeta {
@@ -170,6 +213,7 @@ export class UserStorage {
   private settings: GeneralSettings;
   private userId: string;
   private metaSaveTimeout: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
 
   constructor(userId: string) {
     if (!isValidId(userId)) throw new Error("Invalid user ID");
@@ -273,8 +317,12 @@ export class UserStorage {
       this.loadEmailIndex();
       console.log(`User ${this.userId}: Loaded ${this.emailIndex.size} emails, ${this.accounts.size} accounts, ${this.labels.size} labels`);
     } catch (err) {
-      console.error(`User ${this.userId}: Failed to load storage, starting fresh:`, err);
+      const metaFile = userMetaFile(this.userId);
+      const keptAs = `${metaFile}.damaged-${Date.now()}`;
+      console.error(`User ${this.userId}: Failed to load settings and accounts, starting with empty ones. The damaged file is kept as ${keptAs}:`, err);
+      copyFileSync(metaFile, keptAs);
       this.seedLabels();
+      this.loadEmailIndex();
       this.persistMetaSync();
     }
   }
@@ -300,26 +348,7 @@ export class UserStorage {
           migrated++;
         }
         const email: Email = JSON.parse(content);
-        this.emailIndex.set(email.id, {
-          id: email.id,
-          sender: email.sender,
-          to: email.to,
-          subject: email.subject,
-          snippet: email.snippet,
-          date: email.date,
-          dateMs: email.date ? new Date(email.date).getTime() : 0,
-          isUnread: email.isUnread,
-          isStarred: email.isStarred,
-          folder: email.folder,
-          labels: email.labels,
-          hasAttachments: !!(email.attachments && email.attachments.length > 0),
-          accountEmail: email.accountEmail,
-          trashedAt: email.trashedAt,
-          spammedAt: email.spammedAt,
-          messageId: email.messageId,
-          sendStatus: email.sendStatus,
-          sendError: email.sendError,
-        });
+        this.emailIndex.set(email.id, toIndexEntry(email));
         if (email.messageId) this.messageIdMap.set(email.messageId, email.id);
       } catch {}
     }
@@ -328,7 +357,29 @@ export class UserStorage {
     }
   }
 
+  /**
+   * Detaches this object from the disk because a restore is replacing the data.
+   * Work that still holds it, such as a running mail check, then cannot write
+   * the old data over the restored data.
+   */
+  close(): void {
+    this.flush();
+    this.closed = true;
+  }
+
+  /** Writes any pending settings change now. */
+  flush(): void {
+    if (!this.metaSaveTimeout) return;
+    clearTimeout(this.metaSaveTimeout);
+    this.persistMetaSync();
+  }
+
+  private assertOpen() {
+    if (this.closed) throw new Error("This mailbox was replaced by a restored backup");
+  }
+
   private writeEmailFile(id: string, email: Email) {
+    this.assertOpen();
     if (!isValidId(id)) throw new Error("Invalid email ID");
     const dir = userEmailsDir(this.userId);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
@@ -341,7 +392,7 @@ export class UserStorage {
   }
 
   private deleteEmailFile(id: string) {
-    if (!isValidId(id)) return;
+    if (this.closed || !isValidId(id)) return;
     const filePath = join(userEmailsDir(this.userId), `${id}.json`);
     if (existsSync(filePath)) unlinkSync(filePath);
   }
@@ -360,11 +411,14 @@ export class UserStorage {
   }
 
   private scheduleMetaSave() {
+    if (this.closed) return;
     if (this.metaSaveTimeout) clearTimeout(this.metaSaveTimeout);
     this.metaSaveTimeout = setTimeout(() => this.persistMetaSync(), 100);
   }
 
   private persistMetaSync() {
+    this.metaSaveTimeout = null;
+    if (this.closed) return;
     const data: UserMeta = {
       accounts: Object.fromEntries(this.accounts),
       labels: Object.fromEntries(this.labels),
@@ -397,6 +451,13 @@ export class UserStorage {
       const id = randomUUID();
       this.labels.set(id, { ...l, id });
     }
+  }
+
+  /** Emails that are waiting to be sent, or were being sent when the app stopped. */
+  getOutgoing(): Pick<Email, "id" | "folder" | "sendStatus" | "scheduledFor" | "scheduleHeld" | "nextSendAt">[] {
+    return Array.from(this.emailIndex.values()).filter(e =>
+      (e.folder === "scheduled" && e.scheduledFor) ||
+      (e.sendStatus === "sending" && e.folder !== "trash" && e.folder !== "spam"));
   }
 
   getAttachmentsDir(): string {
@@ -480,32 +541,13 @@ export class UserStorage {
   async createEmail(email: InsertEmail): Promise<Email> {
     const id = randomUUID();
     const newEmail: Email = { ...email, id, labels: email.labels || [] };
-    if (email.folder === "sent") {
+    if (email.folder === "sent" || email.folder === "scheduled") {
       this.collectContactsFromRecipients(email.to);
       this.collectContactsFromRecipients(email.cc);
       this.collectContactsFromRecipients(email.bcc);
     }
     this.writeEmailFile(id, newEmail);
-    this.emailIndex.set(id, {
-      id,
-      sender: email.sender,
-      to: email.to,
-      subject: email.subject,
-      snippet: email.snippet,
-      date: email.date,
-      dateMs: email.date ? new Date(email.date).getTime() : 0,
-      isUnread: email.isUnread,
-      isStarred: email.isStarred,
-      folder: email.folder,
-      labels: email.labels,
-      hasAttachments: !!(email.attachments && email.attachments.length > 0),
-      accountEmail: email.accountEmail,
-      trashedAt: email.trashedAt,
-      spammedAt: email.spammedAt,
-      messageId: email.messageId,
-      sendStatus: email.sendStatus,
-      sendError: email.sendError,
-    });
+    this.emailIndex.set(id, toIndexEntry(newEmail));
     if (email.messageId) this.messageIdMap.set(email.messageId, id);
     return newEmail;
   }
@@ -517,26 +559,19 @@ export class UserStorage {
     this.writeEmailFile(id, updated);
     const idx = this.emailIndex.get(id);
     if (idx) {
-      if (updates.sender) idx.sender = updates.sender;
-      if (updates.to) idx.to = updates.to;
-      if (updates.subject !== undefined) idx.subject = updates.subject;
-      if (updates.snippet !== undefined) idx.snippet = updates.snippet;
-      if (updates.date !== undefined) idx.date = updates.date;
-      if (updates.isUnread !== undefined) idx.isUnread = updates.isUnread;
-      if (updates.isStarred !== undefined) idx.isStarred = updates.isStarred;
-      if (updates.folder !== undefined) idx.folder = updates.folder;
-      if (updates.labels !== undefined) idx.labels = updates.labels;
-      if (updates.attachments !== undefined) idx.hasAttachments = updates.attachments.length > 0;
-      if (updates.accountEmail !== undefined) idx.accountEmail = updates.accountEmail;
-      if (updates.trashedAt !== undefined) idx.trashedAt = updates.trashedAt;
-      if (updates.spammedAt !== undefined) idx.spammedAt = updates.spammedAt;
-      if (updates.sendStatus !== undefined) idx.sendStatus = updates.sendStatus;
-      if (updates.sendError !== undefined) idx.sendError = updates.sendError;
+      // Only the updated fields: a bulk change may be in the index but not on disk yet.
+      const entry = toIndexEntry(updated);
+      for (const key of Object.keys(entry) as (keyof EmailIndex)[]) {
+        if (key in updates) Object.assign(idx, { [key]: entry[key] });
+      }
+      if ("date" in updates) idx.dateMs = entry.dateMs;
+      if ("attachments" in updates) idx.hasAttachments = entry.hasAttachments;
     }
     return updated;
   }
 
   async deleteEmail(id: string): Promise<boolean> {
+    if (this.closed) return false;
     if (!isValidId(id)) return false;
     const idx = this.emailIndex.get(id);
     if (!idx) return false;
@@ -636,6 +671,7 @@ export class UserStorage {
           if (email) this.writeEmailFile(id, { ...email, folder: "trash", trashedAt });
         } catch {}
       }
+      if (this.closed) return;
       for (const id of toDelete) {
         this.deleteEmailFile(id);
         try {
@@ -1310,6 +1346,17 @@ export class GlobalStorage {
       this.userStorages.set(userId, storage);
     }
     return storage;
+  }
+
+  /**
+   * Swaps a user's data directory while the app is running. `swap` must be
+   * synchronous, so that no request can open the data half-way through.
+   */
+  replaceUserData(userId: string, swap: () => void): UserStorage {
+    this.userStorages.get(userId)?.close();
+    this.userStorages.delete(userId);
+    swap();
+    return this.getUserStorage(userId);
   }
 
   getAllActiveStorages(): UserStorage[] {

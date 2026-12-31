@@ -153,6 +153,12 @@ data/
 
 Settings → Backup → **Download Backup** produces a `.zip` of your entire `data/` directory for your user. Restore by uploading that same file from the same panel.
 
+### What a restore does
+
+- It takes effect immediately, and works on a fresh install too, as long as that install uses the same `ENCRYPTION_KEY`. A backup made with a different key is refused and nothing is changed.
+- The data it replaces is kept in `data/before-restore/<user id>/` until the next restore. Delete that folder if you need the space.
+- Unsent and scheduled emails in the backup are held for you to check, because they may already have been sent.
+
 ### Cloud backup (built-in)
 
 Settings → Backup → Cloud Backup supports Amazon S3, Azure Blob Storage, and Google Cloud Storage. Set a schedule (daily/weekly/monthly) or trigger manually. Backup history and one-click restore are available from the same panel. All cloud credentials are encrypted at rest.
