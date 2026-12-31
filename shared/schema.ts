@@ -56,6 +56,8 @@ export const emailSchema = z.object({
   listUnsubscribeMail: z.string().optional(),
   listUnsubscribeOneClick: z.boolean().optional(),
   messageId: z.string().optional(),
+  inReplyTo: z.string().optional(),
+  references: z.string().optional(),
   sendStatus: z.enum(["sending", "sent", "failed"]).optional(),
   sendError: z.string().optional(),
   scheduledFor: z.string().optional(),

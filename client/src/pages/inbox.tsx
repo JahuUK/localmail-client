@@ -100,6 +100,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
+import { useBackToClose } from "@/hooks/use-back-to-close";
+import { useIsMobile } from "@/hooks/use-mobile";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import brandIcon from "@/assets/localmail.png";
 
 const FOLDERS = [
@@ -132,7 +139,26 @@ function formatEmailDate(dateStr: string, clockFormat: "12h" | "24h" = "12h") {
   const d = new Date(dateStr);
   if (isToday(d)) return format(d, clockFormat === "24h" ? "HH:mm" : "h:mm a");
   if (isThisYear(d)) return format(d, "MMM d");
-  return format(d, "MM/dd/yy");
+  return format(d, "MMM d, yyyy");
+}
+
+/** How many of the newest inbox messages are watched for new-mail notifications */
+const NOTIFY_WINDOW = 50;
+
+/** Which folder, label or account a list request is for, ignoring page and search */
+function viewOf(listUrl: string): string {
+  const p = new URLSearchParams(listUrl.split("?")[1]);
+  return ["label", "account", "folder"].map(k => p.get(k) ?? "").join("|");
+}
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    // Clearing the box takes effect at once
+    const timer = setTimeout(() => setSettled(value), value ? ms : 0);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
 }
 
 interface InboxProps {
@@ -146,11 +172,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [activeAccount, setActiveAccount] = useState<string | null>(null);
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
   const [selectedThreadEmails, setSelectedThreadEmails] = useState<Email[] | null>(null);
-  const historyPushedRef = useRef(false);
-  const suppressPopRef = useRef(false);
+  const [openedEmail, setOpenedEmail] = useState<Email | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebounced(searchQuery, 250);
   const [composeOpen, setComposeOpen] = useState(false);
-  const [composeDefaults, setComposeDefaults] = useState<{to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string} | null>(null);
+  const [composeDefaults, setComposeDefaults] = useState<{to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string; bcc?: string; accountId?: string; draftId?: string; hasSignature?: boolean} | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [labelsExpanded, setLabelsExpanded] = useState(true);
   const [accountsExpanded, setAccountsExpanded] = useState(true);
@@ -159,7 +185,18 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [selectedEmailIds, setSelectedEmailIds] = useState<Set<string>>(new Set());
   const [selectMenuOpen, setSelectMenuOpen] = useState(false);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const isMobile = useIsMobile();
+  const [sidebarCollapsedSetting, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem("sidebarCollapsed") === "1"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("sidebarCollapsed", sidebarCollapsedSetting ? "1" : "0"); } catch {}
+  }, [sidebarCollapsedSetting]);
+  // On a phone the sidebar is a slide-out menu, which is always shown in full
+  const sidebarCollapsed = sidebarCollapsedSetting && !isMobile;
+  const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
+  const [checkingMail, setCheckingMail] = useState(false);
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -170,9 +207,10 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [filterDateRange, setFilterDateRange] = useState("");
   const [filterSearchBody, setFilterSearchBody] = useState(false);
   const [filterFrom, setFilterFrom] = useState("");
+  const debouncedFrom = useDebounced(filterFrom, 250);
 
   const queryClient = useQueryClient();
-  const { toast } = useToast();
+  const { toast, dismiss } = useToast();
 
   const settingsQuery = useQuery<GeneralSettings>({
     queryKey: ["/api/settings"],
@@ -180,7 +218,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const settings = settingsQuery.data;
 
   const activeFiltersCount = [filterHasAttachment, filterUnread, filterStarred, !!filterDateRange, filterSearchBody, filterScope === "all", !!filterFrom].filter(Boolean).length;
-  const isFiltering = !!(searchQuery || filterHasAttachment || filterUnread || filterStarred || filterDateRange || filterSearchBody || filterFrom);
+  const isFiltering = !!(debouncedSearch || filterHasAttachment || filterUnread || filterStarred || filterDateRange || filterSearchBody || debouncedFrom);
 
   const perPage = settings?.emailsPerPage || 20;
 
@@ -192,7 +230,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     else p.set("folder", activeFolder);
 
     if (isFiltering) {
-      const combinedSearch = [filterFrom ? `from:${filterFrom}` : "", searchQuery].filter(Boolean).join(" ");
+      const combinedSearch = [debouncedFrom ? `from:${debouncedFrom}` : "", debouncedSearch].filter(Boolean).join(" ");
       if (combinedSearch) p.set("search", combinedSearch);
       if (filterScope === "all") p.set("scope", "all");
       if (filterHasAttachment) p.set("hasAttachment", "1");
@@ -211,6 +249,10 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const emailsQuery = useQuery<{ emails: Email[]; total: number }>({
     queryKey: [queryKey],
     refetchInterval: 30_000,
+    // While searching or paging, keep showing the current list until the new one
+    // arrives. Never carry a list over from a different folder, label or account.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && viewOf(String(previousQuery.queryKey[0])) === viewOf(queryKey) ? previous : undefined,
   });
 
   const labelsQuery = useQuery<EmailLabel[]>({
@@ -236,47 +278,45 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   // Track inbox unread count for document title
   const allEmails = emailsQuery.data?.emails || [];
   const serverTotal = emailsQuery.data?.total ?? allEmails.length;
-  const inboxUnreadCount = allEmails.filter(e => e.isUnread && e.folder === "inbox").length;
-  useEffect(() => {
-    document.title = inboxUnreadCount > 0 ? `LocalMail (${inboxUnreadCount})` : "LocalMail";
-    return () => { document.title = "LocalMail"; };
-  }, [inboxUnreadCount]);
 
-  // Browser notification detection — fire when new emails arrive during auto-refresh
-  const prevEmailIdsRef = useRef<Set<string>>(new Set());
-  const notificationsInitializedRef = useRef(false);
+  // Browser notifications. This watches the inbox itself, whatever is on screen,
+  // so changing folder, page or search never looks like new mail arriving.
+  const notifyEnabled = !!settings?.notifyNewMail && "Notification" in window && Notification.permission === "granted";
+  const inboxWatchQuery = useQuery<{ emails: Email[]; total: number }>({
+    queryKey: [`/api/emails?folder=inbox&page=1&limit=${NOTIFY_WINDOW}`],
+    refetchInterval: 30_000,
+    enabled: notifyEnabled,
+  });
+  const knownInboxIdsRef = useRef<Set<string> | null>(null);
+  const oldestWatchedRef = useRef(0);
+  const openFromNotificationRef = useRef<(email: Email) => void>(() => {});
   useEffect(() => {
-    const emails = emailsQuery.data?.emails;
-    if (!emails) return;
-    const currentIds = new Set(emails.map(e => e.id));
-    if (!notificationsInitializedRef.current) {
-      prevEmailIdsRef.current = currentIds;
-      notificationsInitializedRef.current = true;
-      return;
+    const latest = inboxWatchQuery.data?.emails;
+    if (!latest) return;
+    const known = knownInboxIdsRef.current;
+    // Older mail slides into the window when newer mail is deleted; that isn't new
+    const fresh = known
+      ? latest.filter(e => !known.has(e.id) && e.isUnread && new Date(e.date).getTime() >= oldestWatchedRef.current)
+      : [];
+    knownInboxIdsRef.current = new Set([...Array.from(known || []), ...latest.map(e => e.id)]);
+    oldestWatchedRef.current = latest.length < NOTIFY_WINDOW ? 0 : Math.min(...latest.map(e => new Date(e.date).getTime()));
+    if (!notifyEnabled || fresh.length === 0) return;
+    const single = fresh.length === 1 ? fresh[0] : null;
+    try {
+      const n = new Notification(single ? `New email from ${single.sender.name || single.sender.email}` : `${fresh.length} new messages`, {
+        body: fresh.map(e => e.subject).join(", "),
+        icon: "/favicon.ico",
+        tag: "localmail-new",
+      });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+        if (single) openFromNotificationRef.current(single);
+      };
+    } catch {
+      // Android browsers have Notification but refuse to create one from a page
     }
-    if (settings?.notifyNewMail && "Notification" in window && Notification.permission === "granted") {
-      const newInboxEmails = emails.filter(
-        e => !prevEmailIdsRef.current.has(e.id) && e.folder === "inbox" && e.isUnread
-      );
-      if (newInboxEmails.length === 1) {
-        const e = newInboxEmails[0];
-        const n = new Notification(`New email from ${e.sender.name || e.sender.email}`, {
-          body: e.subject,
-          icon: "/favicon.ico",
-          tag: "localmail-new",
-        });
-        n.onclick = () => { window.focus(); };
-      } else if (newInboxEmails.length > 1) {
-        const n = new Notification(`${newInboxEmails.length} new messages`, {
-          body: newInboxEmails.map(e => e.subject).join(", "),
-          icon: "/favicon.ico",
-          tag: "localmail-new",
-        });
-        n.onclick = () => { window.focus(); };
-      }
-    }
-    prevEmailIdsRef.current = currentIds;
-  }, [emailsQuery.data]);
+  }, [inboxWatchQuery.data]);
 
   const labels = labelsQuery.data || [];
   const accounts = accountsQuery.data || [];
@@ -284,7 +324,28 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
 
   const totalPages = Math.max(1, Math.ceil(serverTotal / perPage));
   const emails = allEmails;
-  const selectedEmail = selectedEmailId ? allEmails.find(e => e.id === selectedEmailId) : null;
+
+  // The open message can drop out of the list behind it, for example when reading it
+  // removes it from an "Unread only" search. Keep it open until it is closed.
+  const openedFullQuery = useQuery<Email>({
+    queryKey: [`/api/emails/${selectedEmailId}`],
+    enabled: !!selectedEmailId,
+  });
+  const selectedEmail = selectedEmailId
+    ? allEmails.find(e => e.id === selectedEmailId)
+      || (openedFullQuery.data?.id === selectedEmailId ? openedFullQuery.data : null)
+      || (openedEmail?.id === selectedEmailId ? openedEmail : null)
+    : null;
+  const threadEmails = selectedThreadEmails?.map(e => allEmails.find(x => x.id === e.id) || e) || null;
+  const isDetailOpen = !!(selectedEmail || threadEmails);
+
+  // Deleting the last messages on the last page should not leave an empty page behind
+  useEffect(() => {
+    if (!isFiltering && emailsQuery.data && !emailsQuery.isPlaceholderData && currentPage > totalPages) setCurrentPage(totalPages);
+  }, [isFiltering, emailsQuery.data, emailsQuery.isPlaceholderData, currentPage, totalPages]);
+
+  // Never act on ticked messages that are no longer on screen
+  useEffect(() => { setSelectedEmailIds(new Set()); }, [queryKey]);
 
   const unreadCountsQuery = useQuery<Record<string, number>>({
     queryKey: ["/api/emails/unread-counts"],
@@ -358,29 +419,75 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     onError: (err: Error) => toast({ title: "Failed to update", description: err.message, variant: "destructive" }),
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await apiRequest("DELETE", `/api/emails/${id}`);
-      return res.json();
+  const closeDetail = () => {
+    setSelectedEmailId(null);
+    setSelectedThreadEmails(null);
+  };
+
+  const folderName = (folder: string) => FOLDERS.find(f => f.id === folder)?.label
+    || customFolders.find(cf => `custom:${cf.id}` === folder)?.name
+    || folder;
+
+  const undoMove = async (origin: Map<string, string[]>) => {
+    try {
+      for (const [folder, ids] of Array.from(origin)) {
+        await apiRequest("POST", "/api/emails/batch/move", { ids, folder });
+      }
+      toast({ title: "Undone." });
+    } catch (err: any) {
+      toast({ title: "Undo failed", description: err.message, variant: "destructive" });
+    }
+    queryClient.invalidateQueries();
+  };
+
+  /** Moves messages to a folder, then offers to put each one back where it was. */
+  const moveMutation = useMutation({
+    mutationFn: async ({ ids, folder }: { ids: string[]; folder: string }) => {
+      const origin = new Map<string, string[]>();
+      for (const id of ids) {
+        const from = [selectedEmail, ...(threadEmails || []), ...allEmails].find(e => e?.id === id)?.folder;
+        if (from && from !== folder) origin.set(from, [...(origin.get(from) || []), id]);
+      }
+      if (folder === "trash") await apiRequest("POST", "/api/emails/batch/delete", { ids });
+      else await apiRequest("POST", "/api/emails/batch/move", { ids, folder });
+      return { count: ids.length, folder, origin };
     },
-    onSuccess: () => {
+    onSuccess: ({ count, folder, origin }) => {
       queryClient.invalidateQueries();
-      setSelectedEmailId(null);
-      toast({ title: "Conversation moved to Trash." });
+      setSelectedEmailIds(new Set());
+      closeDetail();
+      const what = count === 1 ? "Message" : `${count} messages`;
+      toast({
+        title: folder === "archive" ? `${what} archived.` : `${what} moved to ${folderName(folder)}.`,
+        duration: 8000,
+        action: origin.size > 0
+          ? <ToastAction altText="Undo" onClick={() => undoMove(origin)} data-testid="button-undo-move">Undo</ToastAction>
+          : undefined,
+      });
     },
+    onError: (err: Error) => toast({ title: "That didn't work", description: err.message, variant: "destructive" }),
   });
 
-  const archiveMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await apiRequest("PATCH", `/api/emails/${id}/move`, { folder: "archive" });
-      return res.json();
+  const permanentDeleteMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const res = await apiRequest("POST", "/api/emails/batch/delete", { ids });
+      return res.json() as Promise<{ trashed: number; deleted: number }>;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries();
-      setSelectedEmailId(null);
-      toast({ title: "Conversation archived." });
+      setSelectedEmailIds(new Set());
+      closeDetail();
+      toast({ title: `${data.deleted} message${data.deleted === 1 ? "" : "s"} permanently deleted.` });
     },
+    onError: (err: Error) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
+
+  /** Deleting from Trash is permanent, so that asks first. Anywhere else moves to Trash. */
+  const deleteEmails = (ids: string[]) => {
+    const inTrash = [selectedEmail, ...(threadEmails || []), ...allEmails].some(e => e && ids.includes(e.id) && e.folder === "trash");
+    if (inTrash) setConfirmDeleteIds(ids);
+    else moveMutation.mutate({ ids, folder: "trash" });
+  };
 
   const addLabelMutation = useMutation({
     mutationFn: async ({ emailId, labelId }: { emailId: string; labelId: string }) => {
@@ -408,34 +515,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     onSuccess: () => onLogout(),
   });
 
-  const bulkDeleteMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      setSelectedEmailIds(new Set());
-      const res = await apiRequest("POST", "/api/emails/batch/delete", { ids });
-      return res.json();
-    },
-    onSuccess: (data: { trashed: number; deleted: number }) => {
-      queryClient.invalidateQueries();
-      if (data.deleted > 0) {
-        toast({ title: `${data.deleted} conversation(s) permanently deleted.` });
-      } else {
-        toast({ title: `${data.trashed} conversation(s) moved to Trash.` });
-      }
-    },
-  });
-
-  const bulkArchiveMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      setSelectedEmailIds(new Set());
-      const res = await apiRequest("POST", "/api/emails/batch/move", { ids, folder: "archive" });
-      return res.json();
-    },
-    onSuccess: (data: { moved: number }) => {
-      queryClient.invalidateQueries();
-      toast({ title: `${data.moved} conversation(s) archived.` });
-    },
-  });
-
   const bulkReadMutation = useMutation({
     mutationFn: async ({ ids, isUnread }: { ids: string[]; isUnread: boolean }) => {
       setSelectedEmailIds(new Set());
@@ -456,59 +535,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     },
   });
 
-  const bulkMoveMutation = useMutation({
-    mutationFn: async ({ ids, folder }: { ids: string[]; folder: string }) => {
-      const count = ids.length;
-      setSelectedEmailIds(new Set());
-      await apiRequest("POST", "/api/emails/batch/move", { ids, folder });
-      return { count, folder };
-    },
-    onSuccess: (data: { count: number; folder: string }) => {
-      queryClient.invalidateQueries();
-      setMoveMenuOpen(false);
-      const folderName = FOLDERS.find(f => f.id === data.folder)?.label
-        || customFolders.find(cf => `custom:${cf.id}` === data.folder)?.name
-        || data.folder;
-      toast({ title: `Moved ${data.count} conversation(s) to ${folderName}.` });
-    },
-  });
-
-  const bulkPermanentDeleteMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      setSelectedEmailIds(new Set());
-      const res = await apiRequest("POST", "/api/emails/batch/delete", { ids });
-      return res.json();
-    },
-    onSuccess: (data: { trashed: number; deleted: number }) => {
-      queryClient.invalidateQueries();
-      toast({ title: `${data.deleted} conversation(s) permanently deleted.` });
-    },
-  });
-
-  const markAsSpamMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await apiRequest("PATCH", `/api/emails/${id}/move`, { folder: "spam" });
-      return res.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries();
-      setSelectedEmailId(null);
-      toast({ title: "Moved to Spam." });
-    },
-  });
-
-  const notSpamMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await apiRequest("PATCH", `/api/emails/${id}/move`, { folder: "inbox" });
-      return res.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries();
-      setSelectedEmailId(null);
-      toast({ title: "Moved to Inbox." });
-    },
-  });
-
   const blockSenderMutation = useMutation({
     mutationFn: async ({ emailId, senderEmail, senderName }: { emailId: string; senderEmail: string; senderName: string }) => {
       await apiRequest("POST", "/api/rules", {
@@ -523,34 +549,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     },
     onSuccess: (_data, { senderEmail }) => {
       queryClient.invalidateQueries();
-      setSelectedEmailId(null);
+      closeDetail();
       toast({ title: `Sender blocked. Future emails from ${senderEmail} will go to Spam.` });
-    },
-  });
-
-  const bulkMarkAsSpamMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const count = ids.length;
-      setSelectedEmailIds(new Set());
-      await apiRequest("POST", "/api/emails/batch/move", { ids, folder: "spam" });
-      return count;
-    },
-    onSuccess: (count: number) => {
-      queryClient.invalidateQueries();
-      toast({ title: `${count} conversation(s) moved to Spam.` });
-    },
-  });
-
-  const bulkNotSpamMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const count = ids.length;
-      setSelectedEmailIds(new Set());
-      await apiRequest("POST", "/api/emails/batch/move", { ids, folder: "inbox" });
-      return count;
-    },
-    onSuccess: (count: number) => {
-      queryClient.invalidateQueries();
-      toast({ title: `${count} conversation(s) moved to Inbox.` });
     },
   });
 
@@ -576,7 +576,41 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     },
   });
 
-  const isBulkBusy = bulkDeleteMutation.isPending || bulkArchiveMutation.isPending || bulkReadMutation.isPending || bulkStarMutation.isPending || bulkMoveMutation.isPending || bulkPermanentDeleteMutation.isPending || bulkMarkAsSpamMutation.isPending || bulkNotSpamMutation.isPending;
+  const isBulkBusy = moveMutation.isPending || permanentDeleteMutation.isPending || bulkReadMutation.isPending || bulkStarMutation.isPending;
+
+  const checkForNewMail = async () => {
+    const list = accountsQuery.data || [];
+    if (checkingMail) return;
+    if (list.length === 0) {
+      toast({ title: "No mail accounts yet", description: "Add one in Settings." });
+      return;
+    }
+    setCheckingMail(true);
+    let found = 0;
+    const failed: string[] = [];
+    await Promise.all(list.map(async account => {
+      try {
+        const res = await apiRequest("POST", `/api/accounts/${account.id}/fetch`);
+        const { jobId } = await res.json();
+        const giveUpAt = Date.now() + 3 * 60_000;
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          const job = await (await apiRequest("GET", `/api/jobs/${jobId}`)).json();
+          if (job.status === "done") { found += job.count || 0; return; }
+          if (job.status === "error" || Date.now() > giveUpAt) { failed.push(account.email); return; }
+        }
+      } catch {
+        failed.push(account.email);
+      }
+    }));
+    setCheckingMail(false);
+    queryClient.invalidateQueries();
+    toast({
+      title: found > 0 ? `${found} new message${found === 1 ? "" : "s"}` : failed.length < list.length ? "No new mail" : "Could not check for mail",
+      description: failed.length > 0 ? `Could not check ${failed.join(", ")}. See Settings > Logs.` : undefined,
+      variant: failed.length > 0 ? "destructive" : "default",
+    });
+  };
 
   const toggleEmailSelection = (id: string) => {
     setSelectedEmailIds(prev => {
@@ -593,57 +627,55 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const selectStarredEmails = () => { setSelectedEmailIds(new Set(emails.filter(e => e.isStarred).map(e => e.id))); setSelectMenuOpen(false); };
   const selectUnstarredEmails = () => { setSelectedEmailIds(new Set(emails.filter(e => !e.isStarred).map(e => e.id))); setSelectMenuOpen(false); };
 
+  /** Drafts open in the compose window, ready to carry on writing. */
+  const openDraft = async (id: string) => {
+    if (composeOpen) {
+      toast({ title: "Another message is open", description: "Send or close it first, then open this draft." });
+      return;
+    }
+    try {
+      const draft: Email = await (await apiRequest("GET", `/api/emails/${id}`)).json();
+      const addresses = (list?: { email: string }[]) => (list || []).map(p => p.email).join(", ");
+      setComposeDefaults({
+        draftId: draft.id,
+        to: addresses(draft.to),
+        cc: addresses(draft.cc),
+        bcc: addresses(draft.bcc),
+        subject: draft.subject === "(no subject)" ? "" : draft.subject,
+        body: draft.bodyHtml || draft.body,
+        inReplyTo: draft.inReplyTo,
+        references: draft.references,
+        // Drafts saved by older versions hold the account's id here, not its address
+        accountId: accounts.find(a => a.email === draft.accountEmail || a.id === draft.accountEmail)?.id,
+        hasSignature: true,
+      });
+      dismiss();
+      setComposeOpen(true);
+    } catch (err: any) {
+      toast({ title: "Could not open the draft", description: err.message, variant: "destructive" });
+    }
+  };
+
   const handleSelectEmail = (email: Email) => {
+    if (email.folder === "drafts") {
+      openDraft(email.id);
+      return;
+    }
+    setOpenedEmail(email);
+    setSelectedThreadEmails(null);
     setSelectedEmailId(email.id);
     if (email.isUnread) {
       readMutation.mutate({ id: email.id, isUnread: false });
     }
-    // Push a history entry so the device back button can return to the list
-    history.pushState({ inboxView: "detail" }, "");
-    historyPushedRef.current = true;
   };
+  openFromNotificationRef.current = handleSelectEmail;
 
-  const handleBack = () => {
+  const handleSelectThread = (emailsInThread: Email[]) => {
+    setSelectedThreadEmails(emailsInThread);
     setSelectedEmailId(null);
-    setSelectedThreadEmails(null);
-    // Pop the history entry we pushed, but suppress the resulting popstate
-    if (historyPushedRef.current) {
-      suppressPopRef.current = true;
-      historyPushedRef.current = false;
-      history.back();
-    }
+    const unread = emailsInThread.filter(e => e.isUnread).map(e => e.id);
+    if (unread.length > 0) bulkReadMutation.mutate({ ids: unread, isUnread: false });
   };
-
-  const handleSelectThread = (threadEmails: Email[]) => {
-    setSelectedThreadEmails(threadEmails);
-    setSelectedEmailId(null);
-    threadEmails.filter(e => e.isUnread).forEach(e => {
-      readMutation.mutate({ id: e.id, isUnread: false });
-    });
-    // Push a history entry so the device back button can return to the list
-    history.pushState({ inboxView: "detail" }, "");
-    historyPushedRef.current = true;
-  };
-
-  // Intercept the device/browser back button and treat it as in-app navigation
-  useEffect(() => {
-    // Establish a base history entry so there's always a state to pop back to
-    history.replaceState({ inboxView: "list" }, "");
-
-    const onPopState = () => {
-      if (suppressPopRef.current) {
-        suppressPopRef.current = false;
-        return;
-      }
-      // Device back was pressed — close the current detail view
-      setSelectedEmailId(null);
-      setSelectedThreadEmails(null);
-      historyPushedRef.current = false;
-    };
-
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
 
   const sanitizeForCompose = (html: string) => {
     return DOMPurify.sanitize(html, {
@@ -759,6 +791,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     setFilterStarred(false);
     setFilterDateRange("");
     setFilterSearchBody(false);
+    setFilterFrom("");
   };
 
   const handleFolderClick = (folderId: string) => {
@@ -821,7 +854,37 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     }
   }, [filterPanelOpen]);
 
+  useEffect(() => {
+    const handleClickOutside = () => { setToolbarMenuOpen(false); };
+    if (toolbarMenuOpen) {
+      document.addEventListener("click", handleClickOutside);
+      return () => document.removeEventListener("click", handleClickOutside);
+    }
+  }, [toolbarMenuOpen]);
+
+  // The Back button closes the most recently opened of these first
+  const isAwayFromInbox = !!(activeLabel || activeAccount || activeFolder !== "inbox");
+  useBackToClose(isAwayFromInbox, () => handleFolderClick("inbox"));
+  useBackToClose(isFiltering, resetSearchAndFilters);
+  useBackToClose(selectedEmailIds.size > 0, () => setSelectedEmailIds(new Set()));
+  useBackToClose(isDetailOpen, closeDetail);
+  useBackToClose(mobileSidebarOpen, () => setMobileSidebarOpen(false));
+  useBackToClose(settingsOpen, () => setSettingsOpen(false));
+
   const getLabelById = (id: string) => labels.find(l => l.id === id);
+
+  const moveTargets: { id: string; label: string; icon: typeof Folder; color?: string }[] = [
+    ...FOLDERS.filter(f => !["starred", "snoozed", "all"].includes(f.id)),
+    ...customFolders.map(cf => ({ id: `custom:${cf.id}`, label: cf.name, icon: Folder, color: cf.color })),
+  ];
+
+  const startCompose = () => {
+    setMobileSidebarOpen(false);
+    if (composeOpen) return;
+    dismiss(); // on a phone it would cover the Send button
+    setComposeDefaults(null);
+    setComposeOpen(true);
+  };
 
   const visibleFolders = (moreExpanded || sidebarCollapsed) ? FOLDERS : FOLDERS.slice(0, 7);
   const hiddenFolders = FOLDERS.slice(7);
@@ -829,7 +892,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const accountEmails = accounts.map(a => a.email).filter(Boolean);
 
   return (
-    <div className="flex h-screen w-full max-w-full overflow-hidden bg-[#f6f8fc]" onDragEnd={() => setDragOverFolder(null)}>
+    <div className="flex h-dvh w-full max-w-full overflow-hidden bg-[#f6f8fc]" onDragEnd={() => setDragOverFolder(null)}>
       {/* Mobile sidebar backdrop */}
       {mobileSidebarOpen && (
         <div
@@ -847,7 +910,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         {/* Branding Header */}
         <div className={`flex items-center ${sidebarCollapsed ? "px-1" : "px-3"} h-12 mb-1`}>
           <button
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            onClick={() => isMobile ? setMobileSidebarOpen(false) : setSidebarCollapsed(!sidebarCollapsed)}
             className="p-2 rounded-full hover:bg-[#e8eaed]/60 text-[#5f6368] transition-colors flex-shrink-0"
             title="Main menu"
             aria-label="Main menu"
@@ -872,7 +935,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         {/* Compose Button */}
         <div className={sidebarCollapsed ? "px-1 py-2 flex justify-center" : "px-3 py-2"}>
           <button
-            onClick={() => { setComposeDefaults(null); setComposeOpen(true); }}
+            onClick={startCompose}
             className={`flex items-center ${sidebarCollapsed ? "justify-center w-12 h-12 p-0 rounded-2xl" : "gap-3 px-6 py-3.5 rounded-2xl"} bg-[#c2e7ff] shadow-md hover:shadow-lg transition-shadow`}
             title={sidebarCollapsed ? "Compose" : undefined}
             aria-label="Compose"
@@ -916,11 +979,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     try {
                       const ids: string[] = JSON.parse(data);
                       if (ids.length > 0) {
-                        bulkMoveMutation.mutate({ ids, folder: folder.id });
+                        moveMutation.mutate({ ids, folder: folder.id });
                       }
                     } catch {}
                   }}
-                  className={`w-full flex items-center ${sidebarCollapsed ? "justify-center h-10 rounded-full" : "justify-between pl-6 pr-3 h-8 rounded-r-full"} text-sm transition-colors ${
+                  className={`w-full flex items-center ${sidebarCollapsed ? "justify-center h-10 rounded-full" : "justify-between pl-6 pr-3 h-11 md:h-8 rounded-r-full"} text-sm transition-colors ${
                     isDragOver
                       ? "bg-[#c2e7ff] text-[#001d35] font-semibold ring-2 ring-[#1a73e8] ring-inset"
                       : isActive
@@ -949,7 +1012,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             {!sidebarCollapsed && !moreExpanded && hiddenFolders.length > 0 && (
               <button
                 onClick={() => setMoreExpanded(true)}
-                className="w-full flex items-center gap-4 pl-6 pr-3 h-8 text-sm rounded-r-full text-[#444746] hover:bg-[#e8eaed]/60"
+                className="w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full text-[#444746] hover:bg-[#e8eaed]/60"
               >
                 <ChevronDown className="w-[18px] h-[18px]" />
                 <span>More</span>
@@ -976,10 +1039,10 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         if (!data) return;
                         try {
                           const ids: string[] = JSON.parse(data);
-                          if (ids.length > 0) bulkMoveMutation.mutate({ ids, folder: `custom:${cf.id}` });
+                          if (ids.length > 0) moveMutation.mutate({ ids, folder: `custom:${cf.id}` });
                         } catch {}
                       }}
-                      className={`w-full flex items-center gap-4 pl-6 pr-3 h-8 text-sm rounded-r-full transition-colors ${
+                      className={`w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
                         isDragOver
                           ? "bg-[#c2e7ff] text-[#001d35] font-semibold ring-2 ring-[#1a73e8] ring-inset"
                           : isActive
@@ -1004,7 +1067,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               <div className="mt-4 border-t border-[#e0e0e0] pt-2">
                 <button
                   onClick={() => setAccountsExpanded(!accountsExpanded)}
-                  className="w-full flex items-center justify-between pl-6 pr-3 h-8 text-sm text-[#444746] hover:bg-[#e8eaed]/60 rounded-r-full"
+                  className="w-full flex items-center justify-between pl-6 pr-3 h-11 md:h-8 text-sm text-[#444746] hover:bg-[#e8eaed]/60 rounded-r-full"
                 >
                   <span className="font-medium text-xs tracking-wide uppercase">Mail Accounts</span>
                   <ChevronDown className={`w-4 h-4 transition-transform ${accountsExpanded ? "" : "-rotate-90"}`} />
@@ -1020,7 +1083,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         <button
                           key={email}
                           onClick={() => handleAccountClick(email)}
-                          className={`w-full flex items-center gap-4 pl-6 pr-3 h-8 text-sm rounded-r-full transition-colors ${
+                          className={`w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
                             isActive
                               ? "bg-[#d3e3fd] text-[#001d35] font-semibold"
                               : "text-[#444746] hover:bg-[#e8eaed]/60"
@@ -1042,7 +1105,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             <div className="mt-4 border-t border-[#e0e0e0] pt-2">
               <button
                 onClick={() => setLabelsExpanded(!labelsExpanded)}
-                className="w-full flex items-center justify-between pl-6 pr-3 h-8 text-sm text-[#444746] hover:bg-[#e8eaed]/60 rounded-r-full"
+                className="w-full flex items-center justify-between pl-6 pr-3 h-11 md:h-8 text-sm text-[#444746] hover:bg-[#e8eaed]/60 rounded-r-full"
               >
                 <span className="font-medium text-xs tracking-wide uppercase">Labels</span>
                 <ChevronDown className={`w-4 h-4 transition-transform ${labelsExpanded ? "" : "-rotate-90"}`} />
@@ -1056,7 +1119,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                       <button
                         key={label.id}
                         onClick={() => handleLabelClick(label.id)}
-                        className={`w-full flex items-center gap-4 pl-6 pr-3 h-8 text-sm rounded-r-full transition-colors ${
+                        className={`w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
                           isActive
                             ? "bg-[#d3e3fd] text-[#001d35] font-semibold"
                             : "text-[#444746] hover:bg-[#e8eaed]/60"
@@ -1103,7 +1166,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col h-full md:mr-2 md:my-2 md:rounded-2xl bg-white overflow-hidden shadow-sm">
+      <div className="flex-1 min-w-0 flex flex-col h-full pb-14 md:pb-0 md:mr-2 md:my-2 md:rounded-2xl bg-white overflow-hidden shadow-sm">
         {/* Top Search Bar */}
         <header className="flex flex-col">
           <div className="h-14 flex items-center px-2 gap-2">
@@ -1116,12 +1179,12 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             >
               <Menu className="h-5 w-5 text-[#5f6368]" />
             </button>
-            {selectedEmail && (
-              <Button variant="ghost" size="icon" className="h-10 w-10 rounded-full hover:bg-[#f1f3f4] transition-colors" onClick={handleBack} title="Back to list" data-testid="button-back">
+            {isDetailOpen && (
+              <Button variant="ghost" size="icon" className="h-10 w-10 rounded-full hover:bg-[#f1f3f4] transition-colors" onClick={closeDetail} title="Back to list" data-testid="button-back">
                 <ArrowLeft className="h-5 w-5 text-[#444746]" />
               </Button>
             )}
-            {!selectedEmail && (
+            {!isDetailOpen && (
               <div className="w-full sm:w-[40%] relative">
                 <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-[#5f6368]" />
                 <input
@@ -1274,7 +1337,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
           </div>
 
           {/* Select toolbar - only show in list view */}
-          {!selectedEmail && (
+          {!isDetailOpen && (
             <div className="h-10 flex items-center px-2 gap-0.5 border-b border-[#e0e0e0]">
               <div className="relative">
                 <div className="flex items-center">
@@ -1319,37 +1382,37 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                 <>
                   {activeFolder === "trash" && (
                     <button
-                      onClick={() => bulkPermanentDeleteMutation.mutate(Array.from(selectedEmailIds))}
+                      onClick={() => deleteEmails(Array.from(selectedEmailIds))}
                       disabled={isBulkBusy}
                       className="flex items-center gap-1 px-3 py-1 text-sm text-[#3c4043] border border-[#dadce0] rounded hover:bg-[#f1f3f4] hover:shadow-sm transition-colors disabled:opacity-50 disabled:pointer-events-none"
                       data-testid="button-bulk-permanent-delete"
                     >
-                      {bulkPermanentDeleteMutation.isPending ? "Deleting..." : "Delete forever"}
+                      {permanentDeleteMutation.isPending ? "Deleting..." : "Delete forever"}
                     </button>
                   )}
                   {activeFolder === "spam" ? (
                     <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Not spam" data-testid="button-bulk-not-spam"
                       disabled={isBulkBusy}
-                      onClick={() => bulkNotSpamMutation.mutate(Array.from(selectedEmailIds))}>
+                      onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: "inbox" })}>
                       <ShieldCheck className="h-[18px] w-[18px] text-[#5f6368]" />
                     </Button>
                   ) : (
                     <>
                       <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Archive" data-testid="button-bulk-archive"
                         disabled={isBulkBusy}
-                        onClick={() => bulkArchiveMutation.mutate(Array.from(selectedEmailIds))}>
+                        onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: "archive" })}>
                         <Archive className="h-[18px] w-[18px] text-[#5f6368]" />
                       </Button>
                       <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Mark as spam" data-testid="button-bulk-spam"
                         disabled={isBulkBusy}
-                        onClick={() => bulkMarkAsSpamMutation.mutate(Array.from(selectedEmailIds))}>
+                        onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: "spam" })}>
                         <AlertCircle className="h-[18px] w-[18px] text-[#5f6368]" />
                       </Button>
                     </>
                   )}
                   <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Delete" data-testid="button-bulk-delete"
                     disabled={isBulkBusy}
-                    onClick={() => bulkDeleteMutation.mutate(Array.from(selectedEmailIds))}>
+                    onClick={() => deleteEmails(Array.from(selectedEmailIds))}>
                     <Trash2 className="h-[18px] w-[18px] text-[#5f6368]" />
                   </Button>
                   <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Mark as read" data-testid="button-bulk-read"
@@ -1370,16 +1433,16 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                       <FolderInput className="h-[18px] w-[18px] text-[#5f6368]" />
                     </Button>
                     {moveMenuOpen && (
-                      <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-40 z-20" data-testid="move-dropdown-menu">
-                        {FOLDERS.filter(f => f.id !== "all" && f.id !== activeFolder).map(folder => (
+                      <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-48 max-h-[60dvh] overflow-y-auto z-20 max-md:-translate-x-1/2" data-testid="move-dropdown-menu">
+                        {moveTargets.filter(f => f.id !== activeFolder).map(folder => (
                           <button
                             key={folder.id}
-                            onClick={() => bulkMoveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: folder.id })}
+                            onClick={() => moveMutation.mutate({ ids: Array.from(selectedEmailIds), folder: folder.id })}
                             className="w-full text-left px-4 py-1.5 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3"
                             data-testid={`move-to-${folder.id}`}
                           >
-                            <folder.icon className="w-4 h-4 text-[#5f6368]" />
-                            {folder.label}
+                            <folder.icon className="w-4 h-4 flex-shrink-0 text-[#5f6368]" style={{ color: folder.color }} />
+                            <span className="truncate">{folder.label}</span>
                           </button>
                         ))}
                       </div>
@@ -1390,7 +1453,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     onClick={() => bulkStarMutation.mutate(Array.from(selectedEmailIds))}>
                     <Star className="h-[18px] w-[18px] text-[#5f6368]" />
                   </Button>
-                  <span className="ml-2 text-xs text-[#5f6368]">{selectedEmailIds.size} selected</span>
+                  <span className="ml-1 md:ml-2 text-xs text-[#5f6368] whitespace-nowrap" data-testid="text-selected-count">{selectedEmailIds.size}<span className="hidden md:inline"> selected</span></span>
                 </>
               ) : (
                 <>
@@ -1398,13 +1461,30 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     onClick={() => queryClient.invalidateQueries()} data-testid="button-toolbar-refresh">
                     <RefreshCw className={`h-[18px] w-[18px] text-[#5f6368] ${emailsQuery.isFetching ? "animate-spin" : ""}`} />
                   </Button>
-                  <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="More" data-testid="button-toolbar-more">
-                    <MoreVertical className="h-[18px] w-[18px] text-[#5f6368]" />
-                  </Button>
+                  <div className="relative">
+                    <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="More" data-testid="button-toolbar-more"
+                      onClick={(e) => { e.stopPropagation(); setToolbarMenuOpen(!toolbarMenuOpen); }}>
+                      {checkingMail
+                        ? <Loader2 className="h-[18px] w-[18px] text-[#5f6368] animate-spin" />
+                        : <MoreVertical className="h-[18px] w-[18px] text-[#5f6368]" />}
+                    </Button>
+                    {toolbarMenuOpen && (
+                      <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-60 z-20" data-testid="toolbar-more-menu">
+                        <button onClick={checkForNewMail} disabled={checkingMail} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-check-mail">
+                          <Download className="w-4 h-4 text-[#5f6368]" />
+                          {checkingMail ? "Checking for new mail..." : "Check for new mail now"}
+                        </button>
+                        <button onClick={() => bulkReadMutation.mutate({ ids: emails.filter(e => e.isUnread).map(e => e.id), isUnread: false })} disabled={!emails.some(e => e.isUnread)} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-mark-page-read">
+                          <MailOpen className="w-4 h-4 text-[#5f6368]" />
+                          Mark this page as read
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
               <div className="flex-1" />
-              <div className="flex items-center gap-0.5 text-xs text-[#5f6368]">
+              <div className={`${selectedEmailIds.size > 0 ? "hidden md:flex" : "flex"} items-center gap-0.5 text-xs text-[#5f6368] whitespace-nowrap`}>
                 <span data-testid="text-pagination-info">
                   {serverTotal === 0 ? "0" : `${(currentPage - 1) * perPage + 1}–${Math.min(currentPage * perPage, serverTotal)}`} of {serverTotal}
                 </span>
@@ -1430,7 +1510,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         </header>
 
         {/* Email List OR Thread View OR Email View */}
-        {!selectedEmail && !selectedThreadEmails ? (
+        {!isDetailOpen ? (
           <div className="flex-1 flex flex-col min-h-0">
             {isFiltering && !emailsQuery.isLoading && (
               <div className="flex items-center gap-2 px-4 py-1.5 bg-[#f6f8fc] border-b border-[#e0e0e0] text-[12px] text-[#5f6368]" data-testid="search-result-count">
@@ -1461,29 +1541,29 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               selectedIds={selectedEmailIds}
               onToggleSelect={toggleEmailSelection}
               clockFormat={settings?.clockFormat || "12h"}
-              conversationView={settings?.conversationView !== false}
+              conversationView={settings?.conversationView !== false && activeFolder !== "drafts"}
               customFolders={customFolders}
               activeFolder={activeFolder}
-              onArchive={(id) => { archiveMutation.mutate(id); }}
-              onDelete={(id) => { deleteMutation.mutate(id); }}
+              onArchive={(id) => moveMutation.mutate({ ids: [id], folder: "archive" })}
+              onDelete={(id) => deleteEmails([id])}
               onMarkRead={(id, isUnread) => readMutation.mutate({ id, isUnread })}
-              onMoveToFolder={(id, folder) => bulkMoveMutation.mutate({ ids: [id], folder })}
+              onMoveToFolder={(id, folder) => moveMutation.mutate({ ids: [id], folder })}
               onAddLabel={(emailId, labelId) => addLabelMutation.mutate({ emailId, labelId })}
-              onMarkAsSpam={(id) => markAsSpamMutation.mutate(id)}
-              onNotSpam={(id) => notSpamMutation.mutate(id)}
+              onMarkAsSpam={(id) => moveMutation.mutate({ ids: [id], folder: "spam" })}
+              onNotSpam={(id) => moveMutation.mutate({ ids: [id], folder: "inbox" })}
               onBlockSender={(id, email, name) => blockSenderMutation.mutate({ emailId: id, senderEmail: email, senderName: name })}
               onSelectThread={handleSelectThread}
               searchQuery={searchQuery}
             />
           </div>
-        ) : selectedThreadEmails ? (
+        ) : threadEmails ? (
           <ThreadView
-            emails={selectedThreadEmails}
+            emails={threadEmails}
             labels={labels}
             showLabels={settings?.showLabels !== false}
-            onBack={handleBack}
-            onArchive={(id) => archiveMutation.mutate(id)}
-            onDelete={(id) => deleteMutation.mutate(id)}
+            onBack={closeDetail}
+            onArchiveAll={(ids) => moveMutation.mutate({ ids, folder: "archive" })}
+            onDeleteAll={deleteEmails}
             onStar={(id) => starMutation.mutate(id)}
             onToggleRead={(id, isUnread) => readMutation.mutate({ id, isUnread })}
             clockFormat={settings?.clockFormat || "12h"}
@@ -1495,15 +1575,15 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             labels={labels}
             showLabels={settings?.showLabels !== false}
             activeFolder={activeFolder}
-            onBack={handleBack}
-            onArchive={() => archiveMutation.mutate(selectedEmail!.id)}
-            onDelete={() => deleteMutation.mutate(selectedEmail!.id)}
+            onBack={closeDetail}
+            onArchive={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "archive" })}
+            onDelete={() => deleteEmails([selectedEmail!.id])}
             onStar={() => starMutation.mutate(selectedEmail!.id)}
             onToggleRead={() => readMutation.mutate({ id: selectedEmail!.id, isUnread: !selectedEmail!.isUnread })}
             onAddLabel={(labelId) => addLabelMutation.mutate({ emailId: selectedEmail!.id, labelId })}
             onRemoveLabel={(labelId) => removeLabelMutation.mutate({ emailId: selectedEmail!.id, labelId })}
-            onMarkAsSpam={() => markAsSpamMutation.mutate(selectedEmail!.id)}
-            onNotSpam={() => notSpamMutation.mutate(selectedEmail!.id)}
+            onMarkAsSpam={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "spam" })}
+            onNotSpam={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "inbox" })}
             onBlockSender={() => blockSenderMutation.mutate({ emailId: selectedEmail!.id, senderEmail: selectedEmail!.sender.email, senderName: selectedEmail!.sender.name })}
             onUnsubscribe={() => unsubscribeMutation.mutate(selectedEmail!.id)}
             isUnsubscribing={unsubscribeMutation.isPending}
@@ -1523,6 +1603,32 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
           />
         )}
       </div>
+
+      {/* Compose button for phones, where the sidebar is hidden */}
+      {!isDetailOpen && selectedEmailIds.size === 0 && (
+        <button
+          onClick={startCompose}
+          className="fixed right-4 bottom-[72px] z-20 md:hidden flex items-center gap-2 h-14 px-5 rounded-2xl bg-[#c2e7ff] text-[#001d35] shadow-lg text-sm font-medium"
+          aria-label="Compose"
+          data-testid="button-compose-mobile"
+        >
+          <Pencil className="w-5 h-5" />
+          Compose
+        </button>
+      )}
+
+      <AlertDialog open={!!confirmDeleteIds} onOpenChange={(v) => { if (!v) setConfirmDeleteIds(null); }}>
+        <AlertDialogContent data-testid="dialog-confirm-delete">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {confirmDeleteIds?.length === 1 ? "this message" : `these ${confirmDeleteIds?.length} messages`} forever?</AlertDialogTitle>
+            <AlertDialogDescription>This can't be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (confirmDeleteIds) permanentDeleteMutation.mutate(confirmDeleteIds); }} data-testid="button-confirm-delete">Delete forever</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Mobile bottom navigation bar */}
       <nav className="fixed bottom-0 left-0 right-0 h-14 bg-white dark:bg-[#2d2e30] border-t border-[#e0e0e0] dark:border-[#3c4043] flex items-center justify-around px-1 z-20 md:hidden" aria-label="Mobile navigation">
@@ -1632,17 +1738,23 @@ function EmailList({
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; email: Email } | null>(null);
   const [ctxSubMenu, setCtxSubMenu] = useState<"folder" | "label" | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
+  // Holding a finger on a row opens its menu, so it must not start a drag as well
+  const canDrag = useMemo(() => !window.matchMedia("(pointer: coarse)").matches, []);
+  useBackToClose(!!ctxMenu, () => setCtxMenu(null));
 
   useEffect(() => {
     if (!ctxMenu) return;
     const close = () => setCtxMenu(null);
     document.addEventListener("click", close);
-    document.addEventListener("scroll", close, true);
+    const onScroll = (e: Event) => { if (!ctxMenuRef.current?.contains(e.target as Node)) close(); };
+    document.addEventListener("scroll", onScroll, true);
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("click", close);
-      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("keydown", onKey);
     };
   }, [ctxMenu]);
@@ -1692,7 +1804,7 @@ function EmailList({
   }
 
   return (
-    <div ref={parentRef} className="flex-1 overflow-y-auto overflow-x-hidden relative">
+    <div ref={parentRef} className="flex-1 overflow-y-auto overflow-x-hidden relative pb-20 md:pb-0">
       <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, width: "100%", position: "relative" }}>
         {rowVirtualizer.getVirtualItems().map((virtualItem) => {
           const threadEmails = threads[virtualItem.index];
@@ -1718,7 +1830,7 @@ function EmailList({
                   onSelect(latestEmail);
                 }
               }}
-              draggable
+              draggable={canDrag}
               onDragStart={(e) => {
                 const ids = selectedIds.has(latestEmail.id) && selectedIds.size > 1
                   ? Array.from(selectedIds)
@@ -1743,11 +1855,11 @@ function EmailList({
               data-testid={`email-row-${latestEmail.id}`}
             >
               {/* ── MOBILE CARD (visible below md breakpoint) ── */}
-              <div className="flex md:hidden items-start px-3 py-3 gap-2.5">
+              <div className="flex md:hidden items-start px-3 py-3 gap-1">
                 {/* Checkbox */}
-                <div className="flex-shrink-0 pt-1" onClick={(e) => e.stopPropagation()}>
-                  <input type="checkbox" checked={selectedIds.has(latestEmail.id)} onChange={() => onToggleSelect(latestEmail.id)} className="w-[15px] h-[15px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-mobile-${latestEmail.id}`} />
-                </div>
+                <label className="flex-shrink-0 -ml-3 -my-3 pl-3 pr-2 py-4" onClick={(e) => e.stopPropagation()}>
+                  <input type="checkbox" checked={selectedIds.has(latestEmail.id)} onChange={() => onToggleSelect(latestEmail.id)} className="block w-[18px] h-[18px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-mobile-${latestEmail.id}`} />
+                </label>
                 {/* Content */}
                 <div className="flex-1 min-w-0 space-y-1">
                   {/* Row 1: Sender + Date */}
@@ -1777,7 +1889,7 @@ function EmailList({
                   </div>
                   {/* Row 3: Snippet (standalone full-width line) */}
                   <div className="text-[12.5px] text-[#9aa0a6] truncate leading-snug flex items-center gap-1.5">
-                    <HighlightText text={latestEmail.snippet || ""} query={searchQuery} />
+                    <span className="truncate"><HighlightText text={latestEmail.snippet || ""} query={searchQuery} /></span>
                     {hasAttachments && <Paperclip className="h-3 w-3 flex-shrink-0" />}
                   </div>
                   {/* Row 4: Labels / account tag + Star (shown only when mobileShowTagRow is on) */}
@@ -1812,7 +1924,7 @@ function EmailList({
                     {/* Star pushed to the right */}
                     <button
                       onClick={(e) => { e.stopPropagation(); onStar(latestEmail.id); }}
-                      className="flex-shrink-0 ml-auto"
+                      className="flex-shrink-0 ml-auto -my-3 -mr-3 p-3"
                       title={latestEmail.isStarred ? "Starred" : "Not starred"}
                       data-testid={`button-star-mobile-${latestEmail.id}`}
                     >
@@ -1895,7 +2007,7 @@ function EmailList({
                 )}
 
                 {/* Date */}
-                <div className={`w-[75px] flex-shrink-0 text-right text-[12px] pr-2 xl:pr-4 whitespace-nowrap ${hasUnread ? "font-bold text-[#202124]" : "text-[#5f6368]"}`}>
+                <div className={`w-[88px] flex-shrink-0 text-right text-[12px] pr-2 xl:pr-4 whitespace-nowrap ${hasUnread ? "font-bold text-[#202124]" : "text-[#5f6368]"}`}>
                   {formatEmailDate(latestEmail.date, clockFormat)}
                 </div>
               </div>
@@ -1906,9 +2018,16 @@ function EmailList({
 
       {/* Context Menu */}
       {ctxMenu && (
+        <>
+        {isMobile && <div className="fixed inset-0 bg-black/40 z-40" />}
         <div
-          className="fixed z-50 bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 text-sm text-[#3c4043] min-w-[190px]"
-          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.min(ctxMenu.y, window.innerHeight - 280) }}
+          ref={ctxMenuRef}
+          className={`fixed z-50 bg-white border border-[#dadce0] shadow-xl text-sm text-[#3c4043] ${
+            isMobile
+              ? "inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto overscroll-contain rounded-t-2xl py-2 [&_button]:py-3"
+              : "rounded-lg py-1 min-w-[190px]"
+          }`}
+          style={isMobile ? undefined : { left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 345)) }}
           onClick={(e) => e.stopPropagation()}
           data-testid="context-menu"
         >
@@ -1937,13 +2056,13 @@ function EmailList({
             <Trash2 className="h-4 w-4 flex-shrink-0" />Move to Trash
           </button>
           <div className="border-t border-[#f0f0f0] my-1" />
-          <div className="relative" onMouseEnter={() => setCtxSubMenu("folder")} onMouseLeave={() => setCtxSubMenu(null)}>
-            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center justify-between gap-2" data-testid="ctx-move">
+          <div className="relative" onMouseEnter={isMobile ? undefined : () => setCtxSubMenu("folder")} onMouseLeave={isMobile ? undefined : () => setCtxSubMenu(null)}>
+            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center justify-between gap-2" onClick={() => setCtxSubMenu(isMobile && ctxSubMenu === "folder" ? null : "folder")} data-testid="ctx-move">
               <span className="flex items-center gap-2.5"><FolderInput className="h-4 w-4 flex-shrink-0" />Move to</span>
               <ChevronRight className="h-3.5 w-3.5 text-[#5f6368]" />
             </button>
             {ctxSubMenu === "folder" && (
-              <div className="absolute left-full top-0 bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 min-w-[150px] z-50">
+              <div className={isMobile ? "pl-6 bg-[#f6f8fc]" : `absolute ${ctxMenu.x > window.innerWidth - 400 ? "right-full" : "left-full"} bottom-0 max-h-[60vh] overflow-y-auto bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 min-w-[150px] z-50`}>
                 {allFolders.map(f => (
                   <button key={f.id} className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] text-sm" onClick={() => { onMoveToFolder(ctxMenu.email.id, f.id); setCtxMenu(null); }}>
                     {f.label}
@@ -1953,13 +2072,13 @@ function EmailList({
             )}
           </div>
           {labels.length > 0 && (
-            <div className="relative" onMouseEnter={() => setCtxSubMenu("label")} onMouseLeave={() => setCtxSubMenu(null)}>
-              <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center justify-between gap-2" data-testid="ctx-label">
+            <div className="relative" onMouseEnter={isMobile ? undefined : () => setCtxSubMenu("label")} onMouseLeave={isMobile ? undefined : () => setCtxSubMenu(null)}>
+              <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center justify-between gap-2" onClick={() => setCtxSubMenu(isMobile && ctxSubMenu === "label" ? null : "label")} data-testid="ctx-label">
                 <span className="flex items-center gap-2.5"><Tag className="h-4 w-4 flex-shrink-0" />Label as</span>
                 <ChevronRight className="h-3.5 w-3.5 text-[#5f6368]" />
               </button>
               {ctxSubMenu === "label" && (
-                <div className="absolute left-full top-0 bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 min-w-[150px] z-50">
+                <div className={isMobile ? "pl-6 bg-[#f6f8fc]" : `absolute ${ctxMenu.x > window.innerWidth - 400 ? "right-full" : "left-full"} bottom-0 max-h-[60vh] overflow-y-auto bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 min-w-[150px] z-50`}>
                   {labels.map(l => (
                     <button key={l.id} className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5 text-sm" onClick={() => { onAddLabel(ctxMenu.email.id, l.id); setCtxMenu(null); }}>
                       <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: l.color }} />
@@ -1975,6 +2094,7 @@ function EmailList({
             <Ban className="h-4 w-4 flex-shrink-0" />Block sender
           </button>
         </div>
+        </>
       )}
     </div>
   );
@@ -2085,8 +2205,8 @@ function ThreadEmailCard({
           {(email.sender.name || email.sender.email).charAt(0).toUpperCase()}
         </div>
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <span className={`text-sm ${email.isUnread ? "font-bold text-[#202124] dark:text-[#e8eaed]" : "text-[#3c4043] dark:text-[#bdc1c6]"}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`text-sm truncate flex-shrink-0 max-w-[60%] md:max-w-none ${email.isUnread ? "font-bold text-[#202124] dark:text-[#e8eaed]" : "text-[#3c4043] dark:text-[#bdc1c6]"}`}>
               {email.sender.name || email.sender.email}
             </span>
             {!expanded && (
@@ -2117,7 +2237,7 @@ function ThreadEmailCard({
               <Loader2 className="h-5 w-5 animate-spin mx-auto" />
             </div>
           ) : (
-            <div className="px-6 py-4">
+            <div className="px-4 md:px-6 py-4">
               {(fullEmail.trackingPixelsBlocked ?? 0) > 0 && settingsQuery.data?.showTrackingPixelNotice !== false && (
                 <div className="flex items-center gap-2 mb-3 px-3 py-2 rounded-lg bg-[#e8f5e9] border border-[#c8e6c9] text-[#2e7d32] text-xs font-medium" data-testid={`banner-tracking-blocked-thread-${email.id}`}>
                   <ShieldCheck className="h-3.5 w-3.5 flex-shrink-0" />
@@ -2162,8 +2282,8 @@ function ThreadEmailCard({
 function ThreadView({
   emails,
   onBack,
-  onArchive,
-  onDelete,
+  onArchiveAll,
+  onDeleteAll,
   onStar,
   onToggleRead,
   clockFormat,
@@ -2173,8 +2293,8 @@ function ThreadView({
   labels: EmailLabel[];
   showLabels: boolean;
   onBack: () => void;
-  onArchive: (id: string) => void;
-  onDelete: (id: string) => void;
+  onArchiveAll: (ids: string[]) => void;
+  onDeleteAll: (ids: string[]) => void;
   onStar: (id: string) => void;
   onToggleRead: (id: string, isUnread: boolean) => void;
   clockFormat: "12h" | "24h";
@@ -2249,24 +2369,16 @@ function ThreadView({
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#f6f8fc] dark:bg-[#1f2123]">
+    <div className="flex flex-col flex-1 min-h-0 bg-[#f6f8fc] dark:bg-[#1f2123]">
       {/* Header */}
       <div className="bg-white dark:bg-[#2d2e30] border-b border-[#e0e0e0] dark:border-[#3c4043] px-4 py-3 flex items-center gap-3 flex-shrink-0">
-        <button
-          onClick={onBack}
-          className="p-1.5 rounded-full hover:bg-[#f1f3f4] dark:hover:bg-[#3c4043] text-[#5f6368]"
-          title="Back"
-          data-testid="thread-back-button"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </button>
-        <h2 className="text-xl font-normal text-[#202124] dark:text-[#e8eaed] flex-1 truncate">{threadSubject}</h2>
-        <span className="text-sm text-[#5f6368] flex-shrink-0">{emails.length} message{emails.length !== 1 ? "s" : ""}</span>
+        <h2 className="text-lg md:text-xl font-normal text-[#202124] dark:text-[#e8eaed] flex-1 break-words line-clamp-2">{threadSubject}</h2>
+        <span className="hidden md:inline text-sm text-[#5f6368] flex-shrink-0">{emails.length} message{emails.length !== 1 ? "s" : ""}</span>
         <div className="flex items-center gap-1 ml-2">
-          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Archive all" onClick={() => { emails.forEach(e => onArchive(e.id)); onBack(); }} data-testid="thread-archive-all">
+          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Archive all" onClick={() => onArchiveAll(emails.map(e => e.id))} data-testid="thread-archive-all">
             <Archive className="h-[18px] w-[18px] text-[#5f6368]" />
           </Button>
-          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Delete all" onClick={() => { emails.forEach(e => onDelete(e.id)); onBack(); }} data-testid="thread-delete-all">
+          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Delete all" onClick={() => onDeleteAll(emails.map(e => e.id))} data-testid="thread-delete-all">
             <Trash2 className="h-[18px] w-[18px] text-[#5f6368]" />
           </Button>
           <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Mark all as read" onClick={() => emails.filter(e => e.isUnread).forEach(e => onToggleRead(e.id, false))} data-testid="thread-mark-read-all">
@@ -2276,7 +2388,7 @@ function ThreadView({
       </div>
 
       {/* Email cards */}
-      <div className="flex-1 overflow-y-auto px-4 lg:px-8 pt-4 pb-16 space-y-2" data-testid="thread-email-list">
+      <div className="flex-1 overflow-y-auto px-2 md:px-4 lg:px-8 pt-2 md:pt-4 pb-16 space-y-2" data-testid="thread-email-list">
         {sorted.map(email => (
           <ThreadEmailCard
             key={email.id}
@@ -2342,6 +2454,7 @@ function LinkConfirmDialog({
   onTrust: (domain: string) => void;
 }) {
   const [addToTrusted, setAddToTrusted] = useState(false);
+  useBackToClose(true, onCancel);
   let domain = "";
   try { domain = new URL(url).hostname; } catch {}
 
@@ -2388,6 +2501,7 @@ function LinkConfirmDialog({
 
 function AttachmentPreview({ attachments, emailId }: { attachments: EmailAttachment[]; emailId: string }) {
   const [previewAtt, setPreviewAtt] = useState<EmailAttachment | null>(null);
+  useBackToClose(!!previewAtt, () => setPreviewAtt(null));
   const settingsQuery = useQuery<GeneralSettings>({ queryKey: ["/api/settings"] });
   const warnDangerous = settingsQuery.data?.warnDangerousAttachments !== false;
 
@@ -2408,7 +2522,7 @@ function AttachmentPreview({ attachments, emailId }: { attachments: EmailAttachm
       </div>
 
       {imageAtts.length > 0 && (
-        <div className="grid grid-cols-3 gap-2 mb-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mb-3">
           {imageAtts.map(att => (
             <div key={att.id} className="relative group cursor-pointer rounded-lg overflow-hidden border border-[#dadce0] dark:border-[#3c4043]" onClick={() => setPreviewAtt(att)} data-testid={`attachment-preview-${att.id}`}>
               <img src={`/api/emails/${emailId}/attachments/${att.id}`} alt={att.filename} className="w-full h-32 object-cover" />
@@ -2446,7 +2560,7 @@ function AttachmentPreview({ attachments, emailId }: { attachments: EmailAttachm
       )}
 
       {otherAtts.length > 0 && (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           {otherAtts.map(att => {
             const Icon = getAttachmentIcon(att.contentType);
             const dangerous = warnDangerous && isDangerousFilename(att.filename);
@@ -2688,7 +2802,7 @@ function EmailView({
 
   const handlePrint = () => {
     const dateStr = format(new Date(fullEmail.date), "EEE, MMM d, yyyy 'at' h:mm a");
-    const senderEmail = fullEmail.sender?.email || fullEmail.from || "";
+    const senderEmail = fullEmail.sender?.email || "";
     const senderName = fullEmail.sender?.name || "";
     const senderDisplay = senderName ? `${senderName} <${senderEmail}>` : senderEmail;
     const toList = (fullEmail.to || []).map((r: {name?: string; email: string}) =>
@@ -2850,7 +2964,7 @@ function EmailView({
               title={viewMode === "html" ? "View plain text" : "View HTML"}
             >
               {viewMode === "html" ? <Code className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              {viewMode === "html" ? "Plain text" : "HTML view"}
+              <span className="hidden md:inline">{viewMode === "html" ? "Plain text" : "HTML view"}</span>
             </button>
           </>
         )}
@@ -2961,11 +3075,12 @@ function EmailView({
         </div>
       )}
 
-      <ScrollArea className="flex-1">
-        <div className="px-6 py-6 min-w-0">
+      {/* A plain scroller: ScrollArea grows to fit a wide newsletter, which cuts the message off on phones */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden" data-testid="email-scroll">
+        <div className="px-4 md:px-6 py-4 md:py-6 min-w-0">
           {/* Subject + Labels */}
           <div className="flex items-start gap-2 mb-6">
-            <h1 className="text-[22px] font-normal text-[#202124] leading-7 flex-1 break-words">
+            <h1 className="text-lg md:text-[22px] font-normal text-[#202124] leading-6 md:leading-7 flex-1 min-w-0 break-words">
               {fullEmail.subject}
             </h1>
             <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full flex-shrink-0 hover:bg-[#f1f3f4] transition-colors" onClick={onStar} title={email.isStarred ? "Remove star" : "Add star"}>
@@ -3090,7 +3205,7 @@ function EmailView({
           </div>
 
           {/* Sender info */}
-          <div className="flex items-start justify-between gap-2 mb-6">
+          <div className="flex flex-wrap md:flex-nowrap items-start justify-between gap-x-2 gap-y-1 mb-6">
             <div className="flex items-start gap-3 min-w-0">
               <div className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-medium flex-shrink-0" style={{ backgroundColor: "#1a73e8" }}>
                 {fullEmail.sender.name.charAt(0).toUpperCase()}
@@ -3152,20 +3267,20 @@ function EmailView({
               onPopOut={handlePopOut}
             />
           ) : (
-            <div className="mt-8 flex gap-2 no-print">
-              <button onClick={() => openInlineReply("reply")} className="flex items-center gap-2 px-5 py-2.5 border border-[#dadce0] rounded-full text-sm text-[#202124] hover:bg-[#f1f3f4] transition-colors" data-testid="button-reply-bottom">
+            <div className="mt-8 flex flex-wrap gap-2 no-print">
+              <button onClick={() => openInlineReply("reply")} className="flex items-center gap-2 px-4 md:px-5 py-2.5 border border-[#dadce0] rounded-full text-sm text-[#202124] hover:bg-[#f1f3f4] transition-colors" data-testid="button-reply-bottom">
                 <Reply className="h-4 w-4" /> Reply
               </button>
-              <button onClick={() => openInlineReply("replyAll")} className="flex items-center gap-2 px-5 py-2.5 border border-[#dadce0] rounded-full text-sm text-[#202124] hover:bg-[#f1f3f4] transition-colors" data-testid="button-reply-all-bottom">
+              <button onClick={() => openInlineReply("replyAll")} className="flex items-center gap-2 px-4 md:px-5 py-2.5 border border-[#dadce0] rounded-full text-sm text-[#202124] hover:bg-[#f1f3f4] transition-colors" data-testid="button-reply-all-bottom">
                 <ReplyAll className="h-4 w-4" /> Reply all
               </button>
-              <button onClick={() => openInlineReply("forward")} className="flex items-center gap-2 px-5 py-2.5 border border-[#dadce0] rounded-full text-sm text-[#202124] hover:bg-[#f1f3f4] transition-colors" data-testid="button-forward-bottom">
+              <button onClick={() => openInlineReply("forward")} className="flex items-center gap-2 px-4 md:px-5 py-2.5 border border-[#dadce0] rounded-full text-sm text-[#202124] hover:bg-[#f1f3f4] transition-colors" data-testid="button-forward-bottom">
                 <Forward className="h-4 w-4" /> Forward
               </button>
             </div>
           )}
         </div>
-      </ScrollArea>
+      </div>
 
       {/* External link confirmation dialog */}
       {linkConfirmUrl && (
@@ -3801,8 +3916,8 @@ function InlineReplyComposer({
         )}
       </div>
 
-      <div className="px-4 py-2 flex items-center justify-between border-t border-[#e0e0e0] bg-white">
-        <div className="flex items-center gap-1">
+      <div className="relative px-4 py-2 flex items-center justify-between gap-2 border-t border-[#e0e0e0] bg-white">
+        <div className="flex flex-wrap items-center gap-1">
           <Button
             onClick={handleSend}
             disabled={!to || !subject}
@@ -3813,14 +3928,14 @@ function InlineReplyComposer({
             Send
           </Button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <div className="relative">
-            <button onClick={() => setShowFontMenu(!showFontMenu)} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Font options" data-testid="button-inline-font">
+          <div className="md:relative">
+            <button onClick={() => setShowFontMenu(!showFontMenu)} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Font options" data-testid="button-inline-font">
               <Type className="h-4 w-4" />
             </button>
             {showFontMenu && (
-              <div className="absolute bottom-full left-0 mb-1 bg-white border border-[#dadce0] rounded-lg shadow-lg p-2 w-[220px] z-10">
+              <div className="absolute bottom-full left-3 md:left-0 mb-1 bg-white border border-[#dadce0] rounded-lg shadow-lg p-2 w-[220px] z-10">
                 <div className="text-xs text-[#5f6368] mb-1 px-1">Font family</div>
                 <div className="flex flex-wrap gap-1 mb-2">
                   {["Arial", "Georgia", "Courier New", "Verdana", "Times New Roman"].map(font => (
@@ -3841,33 +3956,33 @@ function InlineReplyComposer({
             )}
           </div>
 
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("bold"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bold"><Bold className="h-4 w-4" /></button>
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("italic"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Italic"><Italic className="h-4 w-4" /></button>
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("underline"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Underline"><Underline className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("bold"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bold"><Bold className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("italic"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Italic"><Italic className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("underline"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Underline"><Underline className="h-4 w-4" /></button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ul"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bullet list"><List className="h-4 w-4" /></button>
-          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ol"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Numbered list"><ListOrdered className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ul"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bullet list"><List className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ol"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Numbered list"><ListOrdered className="h-4 w-4" /></button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("undo"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Undo (Ctrl+Z)" data-testid="button-inline-undo"><Undo2 className="h-4 w-4" /></button>
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("redo"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Redo (Ctrl+Y)" data-testid="button-inline-redo"><Redo2 className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("undo"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Undo (Ctrl+Z)" data-testid="button-inline-undo"><Undo2 className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("redo"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Redo (Ctrl+Y)" data-testid="button-inline-redo"><Redo2 className="h-4 w-4" /></button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <div className="relative">
+          <div className="md:relative">
             <button
               onMouseDown={(e) => { e.preventDefault(); editorRef.current?.focus(); setShowLinkDialog(v => !v); setLinkDialogUrl(""); }}
-              className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"
+              className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"
               title="Insert link"
               data-testid="button-inline-link"
             >
               <LinkIcon className="h-4 w-4" />
             </button>
             {showLinkDialog && (
-              <div className="absolute bottom-full left-0 mb-2 bg-white border border-[#dadce0] rounded-xl shadow-xl p-3 w-72 z-20" data-testid="link-dialog-inline">
+              <div className="absolute bottom-full left-3 md:left-auto md:right-0 mb-2 bg-white border border-[#dadce0] rounded-xl shadow-xl p-3 w-72 z-20" data-testid="link-dialog-inline">
                 <div className="text-xs font-medium text-[#202124] mb-2">Insert link</div>
                 <input
                   type="url"
@@ -3894,7 +4009,7 @@ function InlineReplyComposer({
               </div>
             )}
           </div>
-          <label htmlFor="file-input-inline" className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368] cursor-pointer" title="Attach file">
+          <label htmlFor="file-input-inline" className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368] cursor-pointer" title="Attach file">
             <Paperclip className="h-4 w-4" />
           </label>
           <input id="file-input-inline" ref={fileInputRef} type="file" multiple className="sr-only" onChange={handleFileAttach} />
@@ -4016,7 +4131,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
   signature: string;
   sendCancellation: number;
   defaultSendAccountId: string;
-  defaults?: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string} | null;
+  defaults?: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string; bcc?: string; accountId?: string; draftId?: string; hasSignature?: boolean} | null;
 }) {
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
@@ -4037,7 +4152,8 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
   const [contactQuery, setContactQuery] = useState("");
   const contactDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savingRef = useRef(false);
+  const savingRef = useRef<Promise<boolean> | null>(null);
+  const isMobile = useIsMobile();
   const draftIdRef = useRef<string | null>(null);
   const userHasEditedRef = useRef(false);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -4083,7 +4199,13 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
       defaultsAppliedRef.current = true;
       if (defaults.to) setTo(defaults.to);
       if (defaults.cc) { setCc(defaults.cc); setShowCcBcc(true); }
+      if (defaults.bcc) { setBcc(defaults.bcc); setShowCcBcc(true); }
       if (defaults.subject) setSubject(defaults.subject);
+      if (defaults.draftId) {
+        setDraftId(defaults.draftId);
+        draftIdRef.current = defaults.draftId;
+        if (!defaults.body) setBody("");
+      }
       if (defaults.body) {
         const quoteIdx = defaults.body.indexOf('<div class="gmail_quote">');
         if (quoteIdx > -1) {
@@ -4146,7 +4268,9 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
 
   useEffect(() => {
     if (open && !initialized && smtpAccounts.length > 0) {
-      if (defaultSendAccountId === "__smart__" && defaults?.accountEmail) {
+      if (defaults?.accountId) {
+        setSelectedAccountId(smtpAccounts.some(a => a.id === defaults.accountId) ? defaults.accountId : "");
+      } else if (defaultSendAccountId === "__smart__" && defaults?.accountEmail) {
         const match = smtpAccounts.find(a => a.email.toLowerCase() === defaults.accountEmail!.toLowerCase());
         setSelectedAccountId(match?.id || "");
       } else {
@@ -4163,7 +4287,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
   useEffect(() => { draftIdRef.current = draftId; }, [draftId]);
 
   useEffect(() => {
-    if (open && editorRef.current) {
+    if (open && editorRef.current && !defaults?.hasSignature) {
       const initialContent = signature ? `<br><br>${signature}` : "";
       if (!editorRef.current.innerHTML || editorRef.current.innerHTML === "<br>") {
         editorRef.current.innerHTML = initialContent;
@@ -4171,27 +4295,40 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
     }
   }, [open, signature]);
 
+  const refreshDrafts = () => {
+    queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/emails") });
+  };
+
   const hasContent = to || subject || (body && body !== `<br><br>${signature}` && body.replace(/<[^>]*>/g, "").trim() !== signature.trim() && body.replace(/<[^>]*>/g, "").trim() !== "");
 
-  const saveDraft = useCallback(async () => {
-    if (!hasContent || savingRef.current) return;
-    savingRef.current = true;
-    const draftData = { to, cc: cc || undefined, bcc: bcc || undefined, subject, body, accountId: selectedAccountId || undefined };
-    try {
-      const currentDraftId = draftIdRef.current;
-      if (currentDraftId) {
-        await apiRequest("PUT", `/api/drafts/${currentDraftId}`, draftData);
-      } else {
-        const res = await apiRequest("POST", "/api/drafts", draftData);
-        const saved = await res.json();
-        setDraftId(saved.id);
-        draftIdRef.current = saved.id;
+  /** Saves the message as a draft. Answers false if it could not be saved. */
+  const saveDraft = useCallback(async (): Promise<boolean> => {
+    if (!hasContent) return true;
+    // Let a save that is already running finish, so this one isn't skipped
+    while (savingRef.current) await savingRef.current;
+    const draftData = { to, cc: cc || undefined, bcc: bcc || undefined, subject, body, accountId: selectedAccountId || undefined, inReplyTo, references };
+    const save = async () => {
+      try {
+        const currentDraftId = draftIdRef.current;
+        if (currentDraftId) {
+          await apiRequest("PUT", `/api/drafts/${currentDraftId}`, draftData);
+        } else {
+          const res = await apiRequest("POST", "/api/drafts", draftData);
+          const saved = await res.json();
+          setDraftId(saved.id);
+          draftIdRef.current = saved.id;
+        }
+        return true;
+      } catch {
+        return false;
       }
-      queryClient.invalidateQueries({ queryKey: ["/api/emails?folder=drafts"] });
-    } catch {} finally {
-      savingRef.current = false;
-    }
-  }, [to, cc, bcc, subject, body, selectedAccountId, hasContent, queryClient]);
+    };
+    savingRef.current = save();
+    const ok = await savingRef.current;
+    savingRef.current = null;
+    refreshDrafts();
+    return ok;
+  }, [to, cc, bcc, subject, body, selectedAccountId, inReplyTo, references, hasContent, queryClient]);
 
   useEffect(() => {
     if (!open || !hasContent || !userHasEditedRef.current) return;
@@ -4208,7 +4345,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
     if (id) {
       try {
         await apiRequest("DELETE", `/api/drafts/${id}`);
-        queryClient.invalidateQueries({ queryKey: ["/api/emails?folder=drafts"] });
+        refreshDrafts();
       } catch {}
     }
   };
@@ -4490,14 +4627,32 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
     onClose();
   };
 
-  const handleClose = async () => {
-    if (hasContent) {
-      await saveDraft();
-      toast({ title: "Draft saved" });
+  const closingRef = useRef(false);
+  /** Answers false if the message could not be saved and so stays open. */
+  const handleClose = async (): Promise<boolean> => {
+    if (closingRef.current) return true;
+    closingRef.current = true;
+    try {
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+      // A reply that was opened and closed again untouched isn't worth a draft
+      if (hasContent && (userHasEditedRef.current || attachments.length > 0)) {
+        if (!(await saveDraft())) {
+          toast({ title: "Draft could not be saved", description: "Your message is still open. Check your connection and try again.", variant: "destructive" });
+          return false;
+        }
+        toast({
+          title: "Draft saved",
+          description: attachments.length > 0 ? "Attachments aren't kept with drafts, so add them again before sending." : undefined,
+        });
+      }
+      resetForm();
+      onClose();
+      return true;
+    } finally {
+      closingRef.current = false;
     }
-    resetForm();
-    onClose();
   };
+  useBackToClose(open, handleClose);
 
   const handleDiscard = async () => {
     await deleteDraft();
@@ -4508,9 +4663,11 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
   if (!open) return null;
 
   const panelClasses = "flex flex-col bg-white shadow-2xl border border-[#dadce0]" +
-    (expanded ? " rounded-xl" : " rounded-t-xl");
+    (isMobile ? "" : expanded ? " rounded-xl" : " rounded-t-xl");
 
-  const panelStyle = expanded
+  const panelStyle = isMobile
+    ? { position: "fixed" as const, inset: 0, zIndex: 50 }
+    : expanded
     ? {
         position: "fixed" as const,
         inset: 16,
@@ -4539,22 +4696,23 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
           <div className="text-[#1a73e8] font-medium text-sm">Drop files to attach</div>
         </div>
       )}
-      <div className="px-3 py-2 bg-[#404040] text-white rounded-t-xl flex items-center justify-between cursor-default select-none">
+      <div className="px-3 py-2 bg-[#404040] text-white md:rounded-t-xl flex items-center justify-between cursor-default select-none">
         <h3 className="text-sm font-medium truncate">{subject || "New Message"}</h3>
         <div className="flex items-center gap-0.5">
           <button
             onClick={() => setExpanded(!expanded)}
-            className="p-1.5 rounded hover:bg-white/20 transition-colors"
+            className="hidden md:block p-1.5 rounded hover:bg-white/20 transition-colors"
             data-testid="button-compose-expand"
           >
             {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
           <button
             onClick={handleClose}
-            className="p-1.5 rounded hover:bg-white/20 transition-colors"
+            className="p-2.5 md:p-1.5 rounded hover:bg-white/20 transition-colors"
+            title="Save draft and close"
             data-testid="button-compose-close"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-5 w-5 md:h-3.5 md:w-3.5" />
           </button>
         </div>
       </div>
@@ -4566,7 +4724,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
             {smtpAccounts.length > 0 ? (
               <select
                 value={selectedAccountId}
-                onChange={(e) => setSelectedAccountId(e.target.value)}
+                onChange={(e) => { userHasEditedRef.current = true; setSelectedAccountId(e.target.value); }}
                 className="flex-1 text-sm outline-none bg-transparent"
                 data-testid="select-compose-account"
               >
@@ -4691,8 +4849,8 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
         )}
       </div>
 
-      <div className="px-3 py-2 flex items-center justify-between border-t border-[#e0e0e0]">
-        <div className="flex items-center gap-1">
+      <div className="relative px-3 py-2 flex items-center justify-between gap-2 border-t border-[#e0e0e0]">
+        <div className="flex flex-wrap items-center gap-1">
           <Button
             onClick={handleSend}
             disabled={!to || !subject}
@@ -4704,7 +4862,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
           </Button>
 
           {/* Schedule send */}
-          <div className="relative">
+          <div className="md:relative">
             <button
               onClick={() => setShowScheduleMenu(!showScheduleMenu)}
               className="p-2 rounded-full hover:bg-[#f1f3f4] text-[#5f6368] transition-colors"
@@ -4714,7 +4872,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
               <Clock className="h-4 w-4" />
             </button>
             {showScheduleMenu && (
-              <div className="absolute bottom-full left-0 mb-2 bg-white border border-[#dadce0] rounded-xl shadow-xl p-3 w-64 z-10" data-testid="schedule-menu">
+              <div className="absolute bottom-full left-3 md:left-0 mb-2 bg-white border border-[#dadce0] rounded-xl shadow-xl p-3 w-64 z-10" data-testid="schedule-menu">
                 <div className="text-sm font-medium text-[#202124] mb-2">Schedule send</div>
                 <input
                   type="datetime-local"
@@ -4749,19 +4907,19 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
             )}
           </div>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <div className="relative">
+          <div className="md:relative">
             <button
               onClick={() => setShowFontMenu(!showFontMenu)}
-              className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"
+              className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"
               title="Font options"
               data-testid="button-font-options"
             >
               <Type className="h-4 w-4" />
             </button>
             {showFontMenu && (
-              <div className="absolute bottom-full left-0 mb-1 bg-white border border-[#dadce0] rounded-lg shadow-lg p-2 w-[220px] z-10" data-testid="font-menu">
+              <div className="absolute bottom-full left-3 md:left-0 mb-1 bg-white border border-[#dadce0] rounded-lg shadow-lg p-2 w-[220px] z-10" data-testid="font-menu">
                 <div className="text-xs text-[#5f6368] mb-1 px-1">Font family</div>
                 <div className="flex flex-wrap gap-1 mb-2">
                   {["Arial", "Georgia", "Courier New", "Verdana", "Times New Roman"].map(font => (
@@ -4793,43 +4951,43 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
             )}
           </div>
 
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("bold"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bold" data-testid="button-bold">
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("bold"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bold" data-testid="button-bold">
             <Bold className="h-4 w-4" />
           </button>
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("italic"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Italic" data-testid="button-italic">
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("italic"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Italic" data-testid="button-italic">
             <Italic className="h-4 w-4" />
           </button>
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("underline"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Underline" data-testid="button-underline">
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("underline"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Underline" data-testid="button-underline">
             <Underline className="h-4 w-4" />
           </button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ul"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bullet list" data-testid="button-bullet-list">
+          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ul"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Bullet list" data-testid="button-bullet-list">
             <List className="h-4 w-4" />
           </button>
-          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ol"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Numbered list" data-testid="button-numbered-list">
+          <button onMouseDown={(e) => { e.preventDefault(); toggleList("ol"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Numbered list" data-testid="button-numbered-list">
             <ListOrdered className="h-4 w-4" />
           </button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("undo"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Undo (Ctrl+Z)" data-testid="button-undo"><Undo2 className="h-4 w-4" /></button>
-          <button onMouseDown={(e) => { e.preventDefault(); execCommand("redo"); }} className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Redo (Ctrl+Y)" data-testid="button-redo"><Redo2 className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("undo"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Undo (Ctrl+Z)" data-testid="button-undo"><Undo2 className="h-4 w-4" /></button>
+          <button onMouseDown={(e) => { e.preventDefault(); execCommand("redo"); }} className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Redo (Ctrl+Y)" data-testid="button-redo"><Redo2 className="h-4 w-4" /></button>
 
-          <div className="h-5 w-px bg-[#dadce0] mx-1" />
+          <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
-          <div className="relative">
+          <div className="md:relative">
             <button
               onMouseDown={(e) => { e.preventDefault(); editorRef.current?.focus(); setShowLinkDialog(v => !v); setLinkDialogUrl(""); }}
-              className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"
+              className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368]"
               title="Insert link"
               data-testid="button-insert-link"
             >
               <LinkIcon className="h-4 w-4" />
             </button>
             {showLinkDialog && (
-              <div className="absolute bottom-full left-0 mb-2 bg-white border border-[#dadce0] rounded-xl shadow-xl p-3 w-72 z-20" data-testid="link-dialog-compose">
+              <div className="absolute bottom-full left-3 md:left-auto md:right-0 mb-2 bg-white border border-[#dadce0] rounded-xl shadow-xl p-3 w-72 z-20" data-testid="link-dialog-compose">
                 <div className="text-xs font-medium text-[#202124] mb-2">Insert link</div>
                 <input
                   type="url"
@@ -4859,7 +5017,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
 
           <label
             htmlFor="file-input-compose"
-            className="p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368] cursor-pointer"
+            className="p-2 md:p-1.5 rounded hover:bg-[#f1f3f4] text-[#5f6368] cursor-pointer"
             title="Attach file"
             data-testid="button-attach-file"
           >
@@ -5433,6 +5591,8 @@ function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     "storage" | "backup" | "logs" | "security" | "mobile" | "about"
   >("appearance");
   const [mobileShowContent, setMobileShowContent] = useState(false);
+  const isMobile = useIsMobile();
+  useBackToClose(open && isMobile && mobileShowContent, () => setMobileShowContent(false));
 
   const GROUPS = [
     {

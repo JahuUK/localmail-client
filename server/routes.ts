@@ -1091,24 +1091,37 @@ export async function registerRoutes(
     return val.split(",").map((e: string) => e.trim()).filter(Boolean).map((e: string) => ({ name: e, email: e }));
   };
 
+  /** The preview line for a draft, whose body is HTML, without any quoted message. */
+  const draftSnippet = (body: unknown): string => {
+    if (typeof body !== "string") return "";
+    return body
+      .split('<div class="gmail_quote">')[0]
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ").trim().substring(0, 120);
+  };
+
   app.post("/api/drafts", requireAuth, async (req, res) => {
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
-    const { to, cc, bcc, subject, body, accountId } = req.body || {};
+    const { to, cc, bcc, subject, body, accountId, inReplyTo, references } = req.body || {};
+    const account = typeof accountId === "string" ? await storage.getAccount(accountId) : undefined;
     const draft = await storage.createEmail({
       sender: { name: "Me", email: "me@localmail.app" },
       to: parseDraftRecipients(to),
       cc: cc ? parseDraftRecipients(cc) : undefined,
       bcc: bcc ? parseDraftRecipients(bcc) : undefined,
       subject: typeof subject === "string" ? subject || "(no subject)" : "(no subject)",
-      snippet: (typeof body === "string" ? body : "").substring(0, 120),
+      snippet: draftSnippet(body),
       body: typeof body === "string" ? body : "",
       date: new Date().toISOString(),
       isUnread: false,
       isStarred: false,
       folder: "drafts",
       labels: [],
-      accountEmail: typeof accountId === "string" ? accountId : undefined,
+      accountEmail: account?.email,
+      inReplyTo: typeof inReplyTo === "string" ? inReplyTo : undefined,
+      references: typeof references === "string" ? references : undefined,
     });
     addLog(userId, "info", "Drafts", `Draft saved: "${draft.subject}"`);
     res.json(draft);
@@ -1119,16 +1132,20 @@ export async function registerRoutes(
     const existing = await storage.getEmail(req.params.id);
     if (!existing) return res.status(404).json({ message: "Draft not found" });
     if (existing.folder !== "drafts") return res.status(400).json({ message: "Not a draft" });
-    const { to, cc, bcc, subject, body, accountId } = req.body || {};
+    const { to, cc, bcc, subject, body, accountId, inReplyTo, references } = req.body || {};
+    const account = typeof accountId === "string" ? await storage.getAccount(accountId) : undefined;
     const updated = await storage.updateEmail(req.params.id, {
       to: parseDraftRecipients(to),
       cc: cc ? parseDraftRecipients(cc) : undefined,
       bcc: bcc ? parseDraftRecipients(bcc) : undefined,
       subject: typeof subject === "string" ? subject || "(no subject)" : "(no subject)",
-      snippet: (typeof body === "string" ? body : "").substring(0, 120),
+      snippet: draftSnippet(body),
       body: typeof body === "string" ? body : "",
+      bodyHtml: undefined, // a cancelled scheduled message has one, and it is now out of date
       date: new Date().toISOString(),
-      accountEmail: typeof accountId === "string" ? accountId : undefined,
+      accountEmail: account?.email,
+      inReplyTo: typeof inReplyTo === "string" ? inReplyTo : undefined,
+      references: typeof references === "string" ? references : undefined,
     });
     res.json(updated);
   });
