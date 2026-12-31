@@ -1,0 +1,93 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { makeSnippet } from "@shared/snippet";
+import { blockTrackingPixels } from "../trackingPixels";
+import { adaptCss, looksLikeHtml, normaliseCid, parseMailto, resolveUrl, splitLinks } from "../../client/src/lib/emailText";
+
+const isBlocked = (img: string) => blockTrackingPixels(`<p>a</p>${img}<p>b</p>`).count === 1;
+
+test("tracking pixels are removed", () => {
+  for (const img of [
+    '<img src="https://x.test/a" width="1" height="1">',
+    "<img src='https://x.test/a' width=1 height=1 alt=''/>",
+    '<img src="https://x.test/a" style="width:1px;height:1px">',
+    '<img src="https://x.test/a" style="border:0; height: 0 !important; width: 0px">',
+    '<img src="https://x.test/a" style="display:none">',
+    '<img src="https://x.test/wf/open?upn=1">',
+    '<img alt="a > b" src="https://x.test/a" width="1" height="1">',
+    '<img src="https://x.us1.list-manage.com/track/open.php?u=1" height="1">',
+    '<img src="https://track.customer.io/e/o/abc">',
+  ]) assert.ok(isBlocked(img), img);
+});
+
+test("real pictures are not mistaken for tracking pixels", () => {
+  for (const img of [
+    '<img src="https://x.test/portrait.jpg" width="100" height="150">',
+    '<img src="https://x.test/product.png">',
+    '<img src="https://x.test/chart.gif">',
+    '<img src="https://image.s7.exacttarget.com/lib/hero.jpg">',
+    '<img src="https://mcusercontent.com/gallery.png" width="100%" height="1">',
+    '<img src="https://files.constantcontact.ctct.net/logo.png" width="180">',
+    '<img src="https://x.test/open/hero.png" width="600">',
+    '<img src="https://x.test/track/map.png" alt="Where your parcel is">',
+    '<img class="mobile-only" src="https://x.test/m.png" style="display:none">',
+  ]) assert.ok(!isBlocked(img), img);
+  assert.equal(blockTrackingPixels('<img src="a" width="1" height="1">x').html, "x");
+});
+
+test("links and pictures get a full address", () => {
+  assert.equal(resolveUrl("www.shop.test/a"), "https://www.shop.test/a");
+  assert.equal(resolveUrl("shop.com"), "https://shop.com");
+  assert.equal(resolveUrl("//cdn.test/a.png"), "https://cdn.test/a.png");
+  assert.equal(resolveUrl(" https://a.test/\r\nb "), "https://a.test/b");
+  assert.equal(resolveUrl("page.html", "https://a.test/news/"), "https://a.test/news/page.html");
+  assert.equal(resolveUrl("www.b.test", "https://a.test/news/"), "https://www.b.test");
+  assert.equal(resolveUrl("shop.com:8080/a"), "https://shop.com:8080/a");
+  for (const same of ["mailto:a@b.test", "tel:+44123", "#top", "data:image/png;base64,AA=="]) assert.equal(resolveUrl(same), same);
+  assert.equal(resolveUrl("http://a..test/img/../logo..png?r=1..5"), "http://a.test/img/../logo.png?r=1..5");
+  // Would otherwise lead into LocalMail itself
+  for (const lost of ["page.html", "logo.png", "/api/emails", "images/logo.png", ""]) assert.equal(resolveUrl(lost), "");
+});
+
+test("addresses in plain text become links, without the punctuation around them", () => {
+  const links = (text: string) => splitLinks(text).filter(p => p.href).map(p => p.href);
+  assert.deepEqual(links("See https://a.test/x?y=1&z=2. Or (www.b.test/q), or <https://c.test/>."),
+    ["https://a.test/x?y=1&z=2", "https://www.b.test/q", "https://c.test/"]);
+  assert.deepEqual(links("https://en.wikipedia.org/wiki/Mail_(disambiguation) by bob.smith@d.test, thanks"),
+    ["https://en.wikipedia.org/wiki/Mail_(disambiguation)", "mailto:bob.smith@d.test"]);
+  const text = "a https://a.test b\nc@d.test!";
+  assert.equal(splitLinks(text).map(p => p.text).join(""), text);
+});
+
+test("plain text with addresses in brackets is not taken for HTML", () => {
+  assert.equal(looksLikeHtml("Reset it at <https://a.test/x> or write to <bob@a.test>"), false);
+  assert.equal(looksLikeHtml("if a <b and c> d"), false);
+  assert.equal(looksLikeHtml("Hello<br>there"), true);
+  assert.equal(looksLikeHtml('<a href="https://a.test">x</a>'), true);
+});
+
+test("sender's CSS is adapted, and otherwise left alone", () => {
+  const same = (url: string) => url;
+  assert.equal(adaptCss("<!-- p.MsoNormal {margin:0} -->", same).trim(), "p.MsoNormal {margin:0}");
+  assert.ok(!adaptCss("<<!--!-- a{} </style><script> --!>", same).includes("<"));
+  assert.equal(adaptCss("a{min-height:100vh;color:red}", same), "a{;color:red}");
+  assert.equal(adaptCss("a{line-height:20px;height:40px}", same), "a{line-height:20px;height:40px}");
+  assert.equal(adaptCss("background:url( 'cid:x' ) no-repeat", () => "/p"), 'background:url("/p") no-repeat');
+  assert.match(adaptCss("@media (prefers-color-scheme: dark){a{color:#fff}}", same), /max-width:0px/);
+});
+
+test("content ids match however they are written", () => {
+  for (const cid of ["cid:Logo%40Mail", "<logo@mail>", "CID:logo@mail"]) assert.equal(normaliseCid(cid), "logo@mail");
+});
+
+test("mailto links fill in a new message", () => {
+  assert.deepEqual(parseMailto("mailto:a@b.test?subject=Hi%20there&body=1%0D%0A2&cc=c@d.test"),
+    { to: "a@b.test", cc: "c@d.test", bcc: "", subject: "Hi there", body: "1\r\n2" });
+  assert.equal(parseMailto("mailto:a@b.test").to, "a@b.test");
+});
+
+test("previews skip picture and link addresses", () => {
+  assert.equal(makeSnippet("[https://a.test/logo.png]\n\nWinter  sale [https://a.test/x] now on"), "Winter sale now on");
+  assert.equal(makeSnippet("Hello [https://a.test/cut-off-by-an-old-vers"), "Hello");
+  assert.equal(makeSnippet("Meet [Bob] at 5"), "Meet [Bob] at 5");
+});

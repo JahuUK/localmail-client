@@ -1,8 +1,7 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState, useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { reportSendResult, undoSend } from "@/lib/sendEmail";
-import DOMPurify from "dompurify";
 import {
   Trash2, Archive, Star, Clock, Reply, ReplyAll, Forward, Printer, MoreVertical, X, RefreshCw, Mail,
   AlertCircle, Loader2, Paperclip, Download, Eye, Code, MailOpen, ShieldCheck, Ban, AlarmClock,
@@ -19,7 +18,8 @@ import { SnoozeChip, snoozable } from "@/components/mail/snooze";
 import { AttachmentPreview } from "@/components/mail/attachments";
 import { InlineReplyComposer } from "@/components/mail/inline-reply-composer";
 import { LabelPopover } from "@/components/mail/label-controls";
-import { LinkConfirmDialog } from "@/components/mail/link-confirm-dialog";
+import { EmailBody } from "@/components/mail/email-body";
+import { buildEmailDocument, emailHtml, escapeHtml, quotableHtml } from "@/lib/emailHtml";
 import type { ComposeDefaults } from "@/lib/mail";
 
 export function EmailView({
@@ -82,12 +82,9 @@ export function EmailView({
   const [inlineReplyMode, setInlineReplyMode] = useState<"reply" | "replyAll" | "forward" | null>(null);
   const [inlineReplyDefaults, setInlineReplyDefaults] = useState<ComposeDefaults | null>(null);
   const [inlineReplyKey, setInlineReplyKey] = useState(0);
-  const [linkConfirmUrl, setLinkConfirmUrl] = useState<string | null>(null);
   const getLabelById = (id: string) => labels.find(l => l.id === id);
 
   const settingsQuery = useQuery<GeneralSettings>({ queryKey: ["/api/settings"] });
-  const confirmExternalLinks = settingsQuery.data?.confirmExternalLinks !== false;
-  const trustedDomains: string[] = settingsQuery.data?.trustedDomains || [];
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -115,35 +112,6 @@ export function EmailView({
     }
   };
 
-  const addTrustedDomainMutation = useMutation({
-    mutationFn: async (domain: string) => {
-      const current: string[] = settingsQuery.data?.trustedDomains || [];
-      if (current.includes(domain)) return;
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trustedDomains: [...current, domain] }),
-      });
-      if (!res.ok) throw new Error("Failed to save trusted domain");
-      return res.json();
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/settings"] }),
-  });
-
-  const handleEmailBodyClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const anchor = (e.target as HTMLElement).closest("a");
-    if (!anchor) return;
-    const href = anchor.href;
-    if (!href || href.startsWith("mailto:")) return;
-    if (!confirmExternalLinks) return;
-    let domain = "";
-    try { domain = new URL(href).hostname; } catch { return; }
-    if (trustedDomains.includes(domain)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setLinkConfirmUrl(href);
-  }, [confirmExternalLinks, trustedDomains]);
-
   useEffect(() => {
     const handleClickOutside = () => { setMoreMenuOpen(false); };
     if (moreMenuOpen) {
@@ -159,56 +127,12 @@ export function EmailView({
 
   const fullEmail = fullEmailQuery.data || email;
   const canUndoSend = fullEmail.sendStatus === "sending" && !!fullEmail.nextSendAt && !fullEmail.sendError;
-  const bodyHtmlContent = fullEmail.bodyHtml || (/<[a-z][\s\S]*>/i.test(fullEmail.body) ? fullEmail.body : "");
-  const hasHtml = !!bodyHtmlContent;
-
-  const sanitizedHtml = useMemo(() => {
-    if (!bodyHtmlContent) return "";
-    let html = bodyHtmlContent;
-    if (fullEmail.attachments) {
-      for (const att of fullEmail.attachments) {
-        if (att.cid) {
-          html = html.replace(
-            new RegExp(`cid:${att.cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g'),
-            `/api/emails/${email.id}/attachments/${att.id}`
-          );
-        }
-      }
-    }
-    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-      if (node.tagName === 'A') {
-        node.setAttribute('target', '_blank');
-        node.setAttribute('rel', 'noopener noreferrer');
-      }
-    });
-    const result = DOMPurify.sanitize(html, {
-      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
-      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
-      ADD_ATTR: ['target', 'rel', 'align', 'valign', 'width', 'height', 'bgcolor', 'cellpadding', 'cellspacing', 'border', 'background', 'style'],
-      ADD_TAGS: ['img', 'picture', 'source'],
-      ALLOW_DATA_ATTR: false,
-    });
-    DOMPurify.removeHook('afterSanitizeAttributes');
-    return result;
-  }, [bodyHtmlContent, fullEmail.attachments, email.id]);
+  const html = emailHtml(fullEmail);
+  const hasHtml = !!html;
 
   const accountsQuery = useQuery<Pop3Account[]>({ queryKey: ["/api/accounts"] });
   const accounts = accountsQuery.data || [];
   const smtpAccounts = accounts.filter(a => a.smtpHost);
-
-  const sanitizeForCompose = (html: string) => {
-    return DOMPurify.sanitize(html, {
-      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
-      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
-      ALLOW_DATA_ATTR: false,
-    });
-  };
-
-  const escapeHtml = (str: string) => {
-    const div = document.createElement("div");
-    div.textContent = str;
-    return div.innerHTML;
-  };
 
   const handlePrint = () => {
     const dateStr = format(new Date(fullEmail.date), "EEE, MMM d, yyyy 'at' h:mm a");
@@ -221,50 +145,36 @@ export function EmailView({
     const ccList = (fullEmail.cc || []).map((r: {name?: string; email: string}) =>
       r.name ? `${r.name} <${r.email}>` : r.email
     ).join(", ");
-    const bodyHtml = sanitizedHtml
-      ? sanitizedHtml
-      : `<pre style="white-space:pre-wrap;font-family:inherit;font-size:11pt">${escapeHtml(fullEmail.body || "")}</pre>`;
+    const cell = "padding:2pt 8pt 2pt 0;vertical-align:top;border:0;font:10pt Arial,sans-serif;color:#000";
+    const row = (name: string, value: string) =>
+      value && `<tr><td style="${cell};font-weight:bold">${name}:</td><td style="${cell}">${escapeHtml(value)}</td></tr>`;
+    const subject = fullEmail.subject || "(no subject)";
+    const heading = `<div style="text-align:left;background:#fff;border-bottom:2px solid #000;margin:0 0 16pt;padding:0 0 12pt">
+      <div style="font:bold 16pt/1.3 Arial,sans-serif;color:#000;margin:0 0 12pt">${escapeHtml(subject)}</div>
+      <table style="border-collapse:collapse">${row("From", senderDisplay)}${row("To", toList)}${row("Cc", ccList)}${row("Date", dateStr)}</table>
+    </div>`;
 
     const win = window.open("", "_blank", "width=900,height=700");
     if (!win) return;
-    win.document.write(`<!DOCTYPE html>
-<html lang="en"><head>
-  <meta charset="UTF-8">
-  <title>${escapeHtml(fullEmail.subject || "(no subject)")}</title>
-  <style>
-    @page { margin: 2cm; }
-    body { font-family: Arial, Helvetica, sans-serif; font-size: 11pt; color: #000; margin: 0; background: #fff; }
-    h1 { font-size: 16pt; font-weight: bold; margin: 0 0 12pt 0; line-height: 1.3; }
-    table.meta { border-collapse: collapse; font-size: 10pt; margin-bottom: 0; }
-    table.meta td { vertical-align: top; padding: 2pt 0; }
-    table.meta td.label { font-weight: bold; width: 52pt; padding-right: 8pt; white-space: nowrap; }
-    hr { border: none; border-top: 2px solid #000; margin: 12pt 0 16pt 0; }
-    .body { font-size: 11pt; line-height: 1.6; word-break: break-word; }
-    .body img { max-width: 100% !important; height: auto !important; }
-    .body a { color: #1a0dab; }
-    * { box-sizing: border-box; }
-  </style>
-</head><body>
-  <h1>${escapeHtml(fullEmail.subject || "(no subject)")}</h1>
-  <table class="meta">
-    <tr><td class="label">From:</td><td>${escapeHtml(senderDisplay)}</td></tr>
-    <tr><td class="label">To:</td><td>${escapeHtml(toList)}</td></tr>
-    ${ccList ? `<tr><td class="label">Cc:</td><td>${escapeHtml(ccList)}</td></tr>` : ""}
-    <tr><td class="label">Date:</td><td>${escapeHtml(dateStr)}</td></tr>
-  </table>
-  <hr>
-  <div class="body">${bodyHtml}</div>
-</body></html>`);
+    win.document.write(buildEmailDocument(html || quotableHtml(fullEmail), email.id, fullEmail.attachments, heading, subject));
     win.document.close();
     win.focus();
-    setTimeout(() => { win.print(); }, 300);
+    // Wait for the pictures, but not for ones that never arrive
+    let printed = false;
+    const print = () => {
+      if (printed || win.closed) return;
+      printed = true;
+      win.print();
+    };
+    if (win.document.readyState === "complete") setTimeout(print, 300);
+    else win.addEventListener("load", () => setTimeout(print, 100));
+    setTimeout(print, 5000);
   };
 
-  const buildQuotedBody = (em: Email, fullBody: string) => {
+  const buildQuotedBody = (em: Email, full: Email) => {
     const dateStr = escapeHtml(format(new Date(em.date), "EEE, MMM d, yyyy 'at' h:mm a"));
     const senderStr = `${escapeHtml(em.sender.name)} &lt;${escapeHtml(em.sender.email)}&gt;`;
-    const sanitized = sanitizeForCompose(fullBody);
-    return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${sanitized}</div></div>`;
+    return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${quotableHtml(full)}</div></div>`;
   };
 
   const openInlineReply = async (mode: "reply" | "replyAll" | "forward") => {
@@ -274,7 +184,7 @@ export function EmailView({
       let defaults: ComposeDefaults = {};
 
       if (mode === "reply") {
-        const quotedBody = buildQuotedBody(email, full.bodyHtml || full.body);
+        const quotedBody = buildQuotedBody(email, full);
         const reSubject = email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`;
         defaults = {
           to: email.sender.email,
@@ -285,7 +195,7 @@ export function EmailView({
           accountEmail: email.accountEmail,
         };
       } else if (mode === "replyAll") {
-        const quotedBody = buildQuotedBody(email, full.bodyHtml || full.body);
+        const quotedBody = buildQuotedBody(email, full);
         const reSubject = email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`;
         const myAccounts = accounts.map(a => a.email.toLowerCase());
         const allTo = [email.sender, ...(email.to || []), ...(email.cc || [])]
@@ -305,7 +215,7 @@ export function EmailView({
         const fwdHeader = `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(email.sender.name)} &lt;${escapeHtml(email.sender.email)}&gt;<br>Date: ${dateStr}<br>Subject: ${escapeHtml(email.subject)}<br>To: ${toStr}<br><br>`;
         defaults = {
           subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
-          body: wrapForwarded(fwdHeader + sanitizeForCompose(full.bodyHtml || full.body)),
+          body: wrapForwarded(fwdHeader + quotableHtml(full)),
         };
       }
 
@@ -692,20 +602,12 @@ export function EmailView({
 
           {/* Email body */}
           <div className="text-sm text-[#202124] leading-relaxed">
-            {hasHtml && viewMode === "html" ? (
-              <div
-                className="email-html-body"
-                onClick={handleEmailBodyClick}
-                dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
-              />
-            ) : (
-              <pre className="whitespace-pre-wrap font-sans">{fullEmail.body}</pre>
-            )}
+            <EmailBody email={fullEmail} asText={viewMode === "text"} onCompose={onPopOutCompose} />
           </div>
 
           {/* Attachments */}
           {fullEmail.attachments && fullEmail.attachments.length > 0 && (
-            <AttachmentPreview attachments={fullEmail.attachments} emailId={email.id} />
+            <AttachmentPreview attachments={fullEmail.attachments} html={html} emailId={email.id} />
           )}
 
           {/* Reply / Forward buttons or Inline Composer */}
@@ -737,15 +639,6 @@ export function EmailView({
         </div>
       </div>
 
-      {/* External link confirmation dialog */}
-      {linkConfirmUrl && (
-        <LinkConfirmDialog
-          url={linkConfirmUrl}
-          onConfirm={() => { window.open(linkConfirmUrl, "_blank", "noopener,noreferrer"); setLinkConfirmUrl(null); }}
-          onCancel={() => setLinkConfirmUrl(null)}
-          onTrust={(domain) => addTrustedDomainMutation.mutate(domain)}
-        />
-      )}
     </div>
   );
 }

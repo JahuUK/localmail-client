@@ -1,4 +1,5 @@
 import type { MailAccount, InsertEmail, EmailAttachment } from "@shared/schema";
+import { makeSnippet } from "@shared/snippet";
 import nodemailer from "nodemailer";
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, writeFileSync, readdirSync, unlinkSync } from "fs";
@@ -242,9 +243,9 @@ export async function fetchPop3Emails(
     }
 
     for (const { num, uid } of pending) {
-      let raw: unknown;
+      let rawSource: Buffer;
       try {
-        raw = await pop3.RETR(num);
+        rawSource = await pop3.retrieve(num);
       } catch {
         if (pop3.failure) break;
         continue; // the server refused this one message
@@ -254,12 +255,6 @@ export async function fetchPop3Emails(
       if (uid) seen.add(uid);
 
       try {
-        const rawSource: Buffer = Buffer.isBuffer(raw)
-          ? raw
-          : Array.isArray(raw)
-            ? Buffer.from((raw as string[]).join("\r\n"))
-            : Buffer.from(String(raw));
-
         const parsed = await parseRawEmail(rawSource);
         if (!parsed) continue;
         // Skip if already known by RFC 2822 Message-ID (e.g. after a restart).
@@ -438,14 +433,7 @@ async function repairFetchPop3(
     for (const msg of messages) {
       try {
         const msgNum = Number(Array.isArray(msg) ? msg[0] : msg);
-        const raw: unknown = await pop3.RETR(msgNum);
-        const rawSource: Buffer = Buffer.isBuffer(raw)
-          ? raw
-          : Array.isArray(raw)
-            ? Buffer.from((raw as string[]).join("\r\n"))
-            : Buffer.from(String(raw));
-
-        const parsed = await parseRawEmail(rawSource);
+        const parsed = await parseRawEmail(await pop3.retrieve(msgNum));
         if (parsed?.email.messageId && targetIds.has(parsed.email.messageId)) {
           results.push(parsed);
         }
@@ -503,7 +491,7 @@ async function parseRawEmail(rawSource: string | Buffer): Promise<ParsedEmailRes
     const buffer = Buffer.isBuffer(rawSource) ? rawSource : Buffer.from(rawSource as string);
     const result = await parseEmailInWorker(buffer);
     return {
-      email: result.email as unknown as InsertEmail,
+      email: { ...result.email, snippet: makeSnippet(result.email.body) } as unknown as InsertEmail,
       rawAttachments: result.rawAttachments.map(att => ({
         id: att.id,
         filename: att.filename,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   FileText, X, Paperclip, Download, Image, FileIcon, FileSpreadsheet, FileArchive, Eye, ZoomIn,
@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import type { GeneralSettings, EmailAttachment } from "@shared/schema";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { separateAttachments } from "@/lib/emailHtml";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 
 function getAttachmentIcon(contentType: string) {
@@ -41,13 +42,13 @@ function isDangerousFilename(filename: string): boolean {
   return false;
 }
 
-export function AttachmentPreview({ attachments, emailId }: { attachments: EmailAttachment[]; emailId: string }) {
+export function AttachmentPreview({ attachments, html, emailId }: { attachments: EmailAttachment[]; html: string; emailId: string }) {
   const [previewAtt, setPreviewAtt] = useState<EmailAttachment | null>(null);
   useBackToClose(!!previewAtt, () => setPreviewAtt(null));
   const settingsQuery = useQuery<GeneralSettings>({ queryKey: ["/api/settings"] });
   const warnDangerous = settingsQuery.data?.warnDangerousAttachments !== false;
 
-  const visibleAttachments = attachments.filter(att => !att.cid);
+  const visibleAttachments = useMemo(() => separateAttachments(attachments, html), [attachments, html]);
   if (visibleAttachments.length === 0) return null;
 
   const imageAtts = visibleAttachments.filter(att => att.contentType.startsWith("image/"));
@@ -146,7 +147,7 @@ export function AttachmentPreview({ attachments, emailId }: { attachments: Email
               {previewAtt.contentType.startsWith("image/") ? (
                 <img src={`/api/emails/${emailId}/attachments/${previewAtt.id}`} alt={previewAtt.filename} className="max-w-full max-h-[80vh] object-contain" />
               ) : previewAtt.contentType === "application/pdf" ? (
-                <iframe src={`/api/emails/${emailId}/attachments/${previewAtt.id}`} className="w-full h-[80vh]" title={previewAtt.filename} />
+                <iframe src={`/api/emails/${emailId}/attachments/${previewAtt.id}?preview`} className="w-full h-[80vh]" title={previewAtt.filename} />
               ) : null}
             </div>
           </DialogContent>
