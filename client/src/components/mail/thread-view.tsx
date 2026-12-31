@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import DOMPurify from "dompurify";
 import {
   Trash2, Archive, Star, Reply, ReplyAll, Forward, ChevronDown, Loader2, MailOpen, ChevronUp,
-  ShieldCheck,
+  ShieldCheck, AlarmClock,
 } from "lucide-react";
 import { format } from "date-fns";
 import type { Email, EmailLabel, GeneralSettings, MailAccount } from "@shared/schema";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { wrapForwarded } from "@/lib/signature";
 import { AttachmentPreview } from "@/components/mail/attachments";
 import { RepliedIcon } from "@/components/mail/replied";
+import { snoozable } from "@/components/mail/snooze";
 import { LinkConfirmDialog } from "@/components/mail/link-confirm-dialog";
 import { getAvatarColor, formatEmailDate, type ComposeDefaults } from "@/lib/mail";
 
@@ -198,6 +199,7 @@ export function ThreadView({
   emails,
   onBack,
   onArchiveAll,
+  onSnooze,
   onDeleteAll,
   onStar,
   onToggleRead,
@@ -209,6 +211,7 @@ export function ThreadView({
   showLabels: boolean;
   onBack: () => void;
   onArchiveAll: (ids: string[]) => void;
+  onSnooze: (emails: Email[]) => void;
   onDeleteAll: (ids: string[]) => void;
   onStar: (id: string) => void;
   onToggleRead: (id: string, isUnread: boolean) => void;
@@ -303,6 +306,11 @@ export function ThreadView({
           <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Delete all" onClick={() => onDeleteAll(emails.map(e => e.id))} data-testid="thread-delete-all">
             <Trash2 className="h-[18px] w-[18px] text-[#5f6368]" />
           </Button>
+          {snoozable(emails).length > 0 && (
+            <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Snooze" onClick={() => onSnooze(emails)} data-testid="thread-snooze">
+              <AlarmClock className="h-[18px] w-[18px] text-[#5f6368]" />
+            </Button>
+          )}
           <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Mark all as read" onClick={() => emails.filter(e => e.isUnread).forEach(e => onToggleRead(e.id, false))} data-testid="thread-mark-read-all">
             <MailOpen className="h-[18px] w-[18px] text-[#5f6368]" />
           </Button>

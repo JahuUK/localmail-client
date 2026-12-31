@@ -27,6 +27,7 @@ export interface WorkerParseResult {
     messageId?: string;
     inReplyTo?: string;
     references?: string;
+    isAutoReply?: boolean;
     listUnsubscribeUrl?: string;
     listUnsubscribeMail?: string;
     listUnsubscribeOneClick?: boolean;
@@ -64,6 +65,13 @@ function parseListUnsubscribe(headers) {
     if (post && post.toLowerCase().includes('list-unsubscribe=one-click')) result.oneClick = true;
   } catch {}
   return result;
+}
+
+function isAutoReply(headers, from) {
+  const header = name => String((headers && headers.get(name)) || '').toLowerCase();
+  const auto = header('auto-submitted');
+  return (!!auto && !auto.startsWith('no')) || !!header('x-autoreply') || !!header('x-autorespond')
+    || header('precedence') === 'auto_reply' || /^(mailer-daemon|postmaster)@/i.test(from || '');
 }
 
 async function parseEmail(rawBuf) {
@@ -122,6 +130,7 @@ async function parseEmail(rawBuf) {
       attachments: attMeta.length > 0 ? attMeta : undefined,
       messageId: parsed.messageId || undefined,
       inReplyTo: parsed.inReplyTo || undefined,
+      isAutoReply: isAutoReply(parsed.headers, senderAddr && senderAddr.address) || undefined,
       references: [].concat(parsed.references || []).join(' ') || undefined,
       ...(unsub.url ? { listUnsubscribeUrl: unsub.url } : {}),
       ...(unsub.mail ? { listUnsubscribeMail: unsub.mail } : {}),
