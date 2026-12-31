@@ -56,6 +56,7 @@ export function AboutPanel() {
             "A signature for each account, which follows the From address",
             "Remember me: stay signed in until you have been away for 30 days, including after updates",
             "A warning when an account stops collecting mail, with the reason and a Check now button",
+            "Check one account for new mail, or all of them, from the menu above the message list",
             "A blue arrow on emails you have replied to",
             "On phones: swipe to archive or delete, and pull down to check for new mail",
           ],

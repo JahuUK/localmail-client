@@ -30,6 +30,7 @@ import { ConnectionAlert } from "@/components/mail/connection-alert";
 import { UndoSendStrip } from "@/components/mail/undo-send-strip";
 import { CollectionAlert } from "@/components/mail/collection-alert";
 import { ComposePanel } from "@/components/mail/compose-panel";
+import { CheckMailMenu } from "@/components/mail/check-mail-menu";
 import { PullToRefresh } from "@/components/mail/pull-to-refresh";
 import { EmailList } from "@/components/mail/email-list";
 import { EmailView } from "@/components/mail/email-view";
@@ -98,7 +99,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   // On a phone the sidebar is a slide-out menu, which is always shown in full
   const sidebarCollapsed = sidebarCollapsedSetting && !isMobile;
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
-  const [checkingMail, setCheckingMail] = useState(false);
+  /** The accounts being checked for new mail at the moment. */
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(new Set());
+  const checkingMail = checkingIds.size > 0;
+  /** Results of the checks since mail was last idle: only one toast shows at a time, so each has to cover the ones before it. */
+  const checkResultsRef = useRef({ checked: [] as string[], found: 0, failed: [] as string[] });
   const [snoozing, setSnoozing] = useState<Email[] | null>(null);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -545,15 +550,18 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const isBulkBusy = moveMutation.isPending || permanentDeleteMutation.isPending || bulkReadMutation.isPending || bulkStarMutation.isPending || snoozeMutation.isPending;
 
   const checkForNewMail = async (only?: string[]) => {
-    const list = (accountsQuery.data || []).filter(a => !only || only.includes(a.id));
-    if (checkingMail) return;
-    if (list.length === 0) {
+    const accounts = accountsQuery.data || [];
+    if (accounts.length === 0) {
       toast({ title: "No mail accounts yet", description: "Add one in Settings." });
       return;
     }
-    setCheckingMail(true);
-    let found = 0;
-    const failed: string[] = [];
+    const list = accounts.filter(a => (!only || only.includes(a.id)) && !checkingIds.has(a.id));
+    if (list.length === 0) return;
+    setCheckingIds(prev => new Set([...Array.from(prev), ...list.map(a => a.id)]));
+    if (!checkingMail) checkResultsRef.current = { checked: [], found: 0, failed: [] };
+    const results = checkResultsRef.current;
+    let newMessages = 0;
+    const failures: string[] = [];
     await Promise.all(list.map(async account => {
       try {
         const res = await apiRequest("POST", `/api/accounts/${account.id}/fetch`);
@@ -562,26 +570,38 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         for (;;) {
           await new Promise(resolve => setTimeout(resolve, 1000));
           const job = await (await apiRequest("GET", `/api/jobs/${jobId}`)).json();
-          if (job.status === "done") { found += job.count || 0; return; }
-          if (job.status === "error" || Date.now() > giveUpAt) { failed.push(account.email); return; }
+          if (job.status === "done") { newMessages += job.count || 0; return; }
+          if (job.status === "error" || Date.now() > giveUpAt) { failures.push(account.email); return; }
         }
       } catch {
-        failed.push(account.email);
+        failures.push(account.email);
       }
     }));
-    setCheckingMail(false);
+    setCheckingIds(prev => new Set(Array.from(prev).filter(id => !list.some(a => a.id === id))));
     if (getConnection() !== "ok") {
       // Not the accounts' fault, and the logs can't be opened either
       toast({ title: "Could not check for mail", description: "LocalMail did not answer.", variant: "destructive" });
       return;
     }
     queryClient.invalidateQueries();
+    results.found += newMessages;
+    results.failed = [...results.failed.filter(email => !list.some(a => a.email === email)), ...failures];
+    results.checked = Array.from(new Set([...results.checked, ...list.map(a => a.email)]));
+    const { checked, found, failed } = results;
+    const where = checked.length >= accounts.length ? "" : checked.length === 1 ? ` in ${checked[0]}` : ` in ${checked.length} accounts`;
     toast({
-      title: found > 0 ? `${found} new message${found === 1 ? "" : "s"}` : failed.length < list.length ? "No new mail" : "Could not check for mail",
+      title: found > 0 ? `${found} new message${found === 1 ? "" : "s"}${where}` : failed.length < checked.length ? `No new mail${where}` : "Could not check for mail",
       description: failed.length > 0 ? `Could not check ${failed.join(", ")}. See Settings > Logs.` : undefined,
       variant: failed.length > 0 ? "destructive" : "default",
     });
   };
+
+  const checkingText = (() => {
+    const accounts = accountsQuery.data || [];
+    const checked = accounts.filter(a => checkingIds.has(a.id));
+    if (checked.length === accounts.length) return "Checking for new mail...";
+    return checked.length === 1 ? `Checking ${checked[0].email} for new mail...` : `Checking ${checked.length} accounts for new mail...`;
+  })();
 
   const toggleSelection = (ids: string[]) => {
     setSelectedEmailIds(prev => {
@@ -934,6 +954,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   useBackToClose(selectedEmailIds.size > 0, () => setSelectedEmailIds(new Set()));
   useBackToClose(isDetailOpen, closeDetail);
   useBackToClose(mobileSidebarOpen, () => setMobileSidebarOpen(false));
+  useBackToClose(toolbarMenuOpen, () => setToolbarMenuOpen(false));
   useBackToClose(settingsOpen, () => setSettingsOpen(false));
   useBackToClose(!!confirmDeleteIds, () => setConfirmDeleteIds(null));
 
@@ -1243,7 +1264,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         <CollectionAlert
           problems={collectionProblems}
           clockFormat={settings?.clockFormat}
-          checking={checkingMail}
+          checkingIds={checkingIds}
           onCheck={checkForNewMail}
           onOpenAccounts={() => openSettings("accounts")}
         />
@@ -1558,11 +1579,13 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         : <MoreVertical className="h-[18px] w-[18px] text-[#5f6368]" />}
                     </Button>
                     {toolbarMenuOpen && (
-                      <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-60 z-20" data-testid="toolbar-more-menu">
-                        <button onClick={() => checkForNewMail()} disabled={checkingMail} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-check-mail">
-                          <Download className="w-4 h-4 text-[#5f6368]" />
-                          {checkingMail ? "Checking for new mail..." : "Check for new mail now"}
-                        </button>
+                      <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-72 z-20 max-md:-translate-x-10" data-testid="toolbar-more-menu">
+                        <CheckMailMenu
+                          accounts={accountsQuery.data || []}
+                          checkingIds={checkingIds}
+                          colorOf={email => labels.find(l => l.name === email)?.color || "#1a73e8"}
+                          onCheck={checkForNewMail}
+                        />
                         <button onClick={() => bulkReadMutation.mutate({ ids: emails.filter(e => e.isUnread).map(e => e.id), isUnread: false })} disabled={!emails.some(e => e.isUnread)} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-mark-page-read">
                           <MailOpen className="w-4 h-4 text-[#5f6368]" />
                           Mark this page as read
@@ -1625,7 +1648,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             )}
             {checkingMail && (
               <div className="flex items-center gap-2 px-4 py-1.5 bg-[#f6f8fc] border-b border-[#e0e0e0] text-[12px] text-[#5f6368]" role="status" data-testid="checking-mail">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />Checking for new mail...
+                <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin" />
+                <span className="truncate">{checkingText}</span>
               </div>
             )}
             <FollowUpBanner
