@@ -91,3 +91,9 @@ test("previews skip picture and link addresses", () => {
   assert.equal(makeSnippet("Hello [https://a.test/cut-off-by-an-old-vers"), "Hello");
   assert.equal(makeSnippet("Meet [Bob] at 5"), "Meet [Bob] at 5");
 });
+
+test("previews skip a sender's styles at the start", () => {
+  assert.equal(makeSnippet("\n96\n\ntd, th, div, p, a {font-family: Arial;}\n@media (max-width: 600px) { .a { width: 100% } }\nYour order is ready"), "Your order is ready");
+  assert.equal(makeSnippet("96 people came to the show"), "96 people came to the show");
+  assert.equal(makeSnippet("Use the tag {name: x} here"), "Use the tag {name: x} here");
+});

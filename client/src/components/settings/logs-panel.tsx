@@ -1,6 +1,7 @@
 import { useState, useRef, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { useConnection } from "@/lib/connection";
 import { Search, X, AlertCircle, ExternalLink, Loader2, Code } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -8,6 +9,7 @@ type LogEntry = { timestamp: string; level: "info" | "warn" | "error" | "success
 
 export function LogsPanel() {
   const queryClient = useQueryClient();
+  const connection = useConnection();
   const [logSearch, setLogSearch] = useState("");
   const [logLevelFilter, setLogLevelFilter] = useState<string>("all");
   const [logSourceFilter, setLogSourceFilter] = useState<string>("all");
@@ -142,7 +144,7 @@ export function LogsPanel() {
         ) : isError ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-500">
             <AlertCircle className="w-8 h-8 mb-2 text-red-400 opacity-70" />
-            <p>Failed to load logs</p>
+            <p>{connection === "unreachable" ? "Can't reach LocalMail, so its logs can't be shown" : connection === "signed-out" ? "You have been signed out. Sign in again to see the logs" : "Failed to load logs"}</p>
             <button onClick={() => refetch()} className="text-blue-400 text-[11px] mt-1 hover:underline">Retry</button>
           </div>
         ) : logs.length === 0 ? (

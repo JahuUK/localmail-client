@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { useConnection } from "@/lib/connection";
 import { Trash2, Loader2, AlertCircle, Code, Pause, Play, Download, ArrowDown } from "lucide-react";
 import localMailLogo from "@/assets/localmail.png";
 
@@ -41,6 +42,7 @@ const levelFilterLabel = (level: string) => {
 
 export default function LogsPage() {
   const queryClient = useQueryClient();
+  const connection = useConnection();
   const [autoScroll, setAutoScroll] = useState(true);
   const [paused, setPaused] = useState(false);
   const [filterLevel, setFilterLevel] = useState<string>("all");
@@ -205,7 +207,7 @@ export default function LogsPage() {
         ) : isError ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-500">
             <AlertCircle className="w-8 h-8 mb-2 text-red-400 opacity-70" />
-            <p className="text-sm">Failed to load logs — are you logged in?</p>
+            <p className="text-sm">{connection === "unreachable" ? "Can't reach LocalMail, so its logs can't be shown" : connection === "signed-out" ? "You have been signed out. Sign in again to see the logs" : "Failed to load logs"}</p>
             <button onClick={() => refetch()} className="text-blue-400 text-xs mt-2 hover:underline">Retry</button>
           </div>
         ) : filteredLogs.length === 0 ? (
