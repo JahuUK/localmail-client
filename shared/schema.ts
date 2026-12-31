@@ -71,7 +71,8 @@ export const emailSchema = z.object({
   trackingPixelsBlocked: z.number().optional(),
 });
 
-export type Email = z.infer<typeof emailSchema>;
+/** hasAttachments is set on list results, which leave out the attachments themselves. */
+export type Email = z.infer<typeof emailSchema> & { hasAttachments?: boolean };
 
 export const insertEmailSchema = emailSchema.omit({ id: true });
 export type InsertEmail = z.infer<typeof insertEmailSchema>;
@@ -97,10 +98,11 @@ export const mailAccountSchema = z.object({
   signature: z.string().optional(),
 });
 
-export type MailAccount = z.infer<typeof mailAccountSchema>;
+/** smtpPassword is used when a stored account has one, but the forms do not set it. */
+export type MailAccount = z.infer<typeof mailAccountSchema> & { smtpPassword?: string };
 
 export const insertMailAccountSchema = mailAccountSchema.omit({ id: true, lastFetched: true });
-export type InsertMailAccount = z.infer<typeof insertMailAccountSchema>;
+export type InsertMailAccount = z.infer<typeof insertMailAccountSchema> & { smtpPassword?: string };
 
 export const pop3AccountSchema = mailAccountSchema;
 export type Pop3Account = MailAccount;

@@ -1,0 +1,88 @@
+import { useRef, useCallback } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
+import { Loader2 } from "lucide-react";
+import type { GeneralSettings } from "@shared/schema";
+import { useToast } from "@/hooks/use-toast";
+
+// ─── Shared layout helpers ────────────────────────────────────────────────────
+
+export function SettingRow({ label, description, children }: { label: string; description: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-6 py-0.5">
+      <div className="flex-1 min-w-0">
+        <div className="text-sm font-medium text-[#202124]">{label}</div>
+        <div className="text-xs text-[#5f6368] mt-0.5">{description}</div>
+      </div>
+      <div className="flex-shrink-0">{children}</div>
+    </div>
+  );
+}
+
+export function SettingSection({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-3">
+      <div>
+        <div className="text-sm font-medium text-[#202124]">{label}</div>
+        {description && <div className="text-xs text-[#5f6368] mt-0.5">{description}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function PanelHeader({ title, subtitle, isPending }: { title: string; subtitle: string; isPending?: boolean }) {
+  return (
+    <div className="flex items-start justify-between pb-5 mb-6 border-b border-[#e0e0e0]">
+      <div>
+        <h3 className="text-lg font-semibold text-[#202124]">{title}</h3>
+        <p className="text-sm text-[#5f6368] mt-0.5">{subtitle}</p>
+      </div>
+      {isPending && (
+        <div className="flex items-center gap-1.5 text-xs text-[#5f6368] mt-1">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Saving…
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function useSettingsPanel() {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingUpdatesRef = useRef<Partial<GeneralSettings>>({});
+
+  const settingsQuery = useQuery<GeneralSettings>({ queryKey: ["/api/settings"] });
+
+  const updateMutation = useMutation({
+    mutationFn: async (updates: Partial<GeneralSettings>) => {
+      const res = await apiRequest("PUT", "/api/settings", updates);
+      return res.json();
+    },
+    onSuccess: (data: GeneralSettings) => queryClient.setQueryData(["/api/settings"], data),
+    onError: (err: Error) => toast({ title: "Failed to save setting", description: err.message, variant: "destructive" }),
+  });
+
+  const update = useCallback((updates: Partial<GeneralSettings>) => {
+    queryClient.setQueryData(["/api/settings"], (old: GeneralSettings | undefined) => old ? { ...old, ...updates } : old);
+    pendingUpdatesRef.current = { ...pendingUpdatesRef.current, ...updates };
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      const batch = { ...pendingUpdatesRef.current };
+      pendingUpdatesRef.current = {};
+      updateMutation.mutate(batch);
+    }, 300);
+  }, [queryClient, updateMutation]);
+
+  return { s: settingsQuery.data, update, isPending: updateMutation.isPending };
+}
+
+export const PILL = (active: boolean) =>
+  `px-5 py-2 text-sm rounded-full border transition-all font-medium ${
+    active ? "border-[#0b57d0] bg-[#e8f0fe] text-[#0b57d0]" : "border-[#dadce0] text-[#5f6368] hover:bg-[#f1f3f4]"
+  }`;
+
+export const TOGGLE = (active: boolean) =>
+  `w-11 h-6 rounded-full transition-colors relative flex-shrink-0 ${active ? "bg-[#0b57d0]" : "bg-[#dadce0]"}`;

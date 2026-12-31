@@ -108,7 +108,7 @@ function startSession(req: Request, userId: string, rememberMe: boolean): Promis
   });
 }
 
-function requireAuth(req: Request, res: Response, next: NextFunction): void {
+function requireAuth<P>(req: Request<P>, res: Response, next: NextFunction): void {
   if (!req.session?.userId) {
     res.status(401).json({ message: "Not authenticated" });
     return;
@@ -125,7 +125,7 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
   });
 }
 
-function getUserStorage(req: Request): UserStorage {
+function getUserStorage<P>(req: Request<P>): UserStorage {
   return (req as any).userStorage as UserStorage;
 }
 
@@ -190,8 +190,77 @@ export { addLog, userLogs };
 const runningFetches = new Map<string, number>();
 
 /**
- * Run a single fetch cycle for one account — shared by auto-fetch timers and
- * IMAP IDLE callbacks so the import logic stays in one place.
+ * Download one account's new mail and file it: owner label, rules, attachments
+ * and vacation replies. Scheduled, IMAP IDLE and manual checks all use this.
+ */
+async function fetchAndImport(
+  userId: string,
+  storage: UserStorage,
+  account: MailAccount,
+  source: string,
+): Promise<{ imported: number; skipMsg: string; interrupted?: string }> {
+  const proto = (account.protocol || "pop3").toUpperCase();
+  addLog(userId, "info", source, `Fetching emails for ${account.email} via ${proto}...`);
+  const startTime = Date.now();
+  const knownIds = storage.getKnownMessageIds();
+  const { messages: results, interrupted } = await fetchEmails(account, knownIds);
+  const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+  addLog(userId, "info", source, `${proto} server returned ${results.length} message(s) for ${account.email} in ${elapsed}s`);
+  if (interrupted) {
+    addLog(userId, "warn", source, `Connection failed part-way for ${account.email}: ${interrupted}. The remaining messages will be retried on the next check.`);
+  }
+
+  const allAccounts = await storage.getAccounts();
+  let imported = 0;
+  let duplicates = 0;
+  for (const result of results) {
+    if (result.email.messageId && storage.hasMessageId(result.email.messageId)) {
+      duplicates++;
+      continue;
+    }
+    // Determine the true owner of this email: if a configured account appears in
+    // the To/Cc recipients, use that account for the label — not the fetching account.
+    const toAndCc = [...(result.email.to || []), ...(result.email.cc || [])];
+    const recipientAccount = allAccounts.find(a =>
+      a.email.toLowerCase() !== account.email.toLowerCase() &&
+      toAndCc.some(r => r.email?.toLowerCase() === a.email.toLowerCase())
+    );
+    const ownerEmail = recipientAccount ? recipientAccount.email : account.email;
+    result.email.accountEmail = ownerEmail;
+    // If the sender address matches the fetching account, treat as a sent email
+    if (result.email.sender.email.toLowerCase() === account.email.toLowerCase()) {
+      result.email.folder = "sent";
+      result.email.isUnread = false;
+    }
+    let accountLabel = await storage.getLabelByName(ownerEmail);
+    if (!accountLabel) {
+      accountLabel = await storage.createLabel({ name: ownerEmail, color: "#1a73e8" });
+    }
+    const labels = [...(result.email.labels || [])];
+    if (!labels.includes(accountLabel.id)) labels.push(accountLabel.id);
+    result.email.labels = labels;
+
+    result.email = storage.applyRulesToEmail(result.email);
+
+    const created = await storage.createEmail(result.email);
+    if (result.rawAttachments.length > 0) {
+      saveAttachmentsToDisk(created.id, result.rawAttachments, storage.getAttachmentsDir());
+      addLog(userId, "info", source, `Saved ${result.rawAttachments.length} attachment(s) for "${created.subject}"`);
+    }
+    if (created.folder === "inbox") {
+      maybeSendVacationReply(userId, storage, created, account).catch(() => {});
+    }
+    imported++;
+    // Yield to the event loop between emails so HTTP requests aren't starved.
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await storage.updateAccount(account.id, { lastFetched: new Date().toISOString() });
+  const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
+  return { imported, skipMsg, interrupted };
+}
+
+/**
+ * Run a single fetch cycle for one account, for auto-fetch timers and IMAP IDLE.
  */
 async function runFetchCycle(
   userId: string,
@@ -213,63 +282,7 @@ async function runFetchCycle(
       return;
     }
 
-    const proto = (account.protocol || "pop3").toUpperCase();
-    addLog(userId, "info", logPrefix, `Fetching emails for ${account.email} via ${proto}...`);
-    const startTime = Date.now();
-    const knownIds = storage.getKnownMessageIds();
-    const { messages: results, interrupted } = await fetchEmails(account, knownIds);
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-    addLog(userId, "info", logPrefix, `${proto} server returned ${results.length} message(s) for ${account.email} in ${elapsed}s`);
-    if (interrupted) {
-      addLog(userId, "warn", logPrefix, `Connection failed part-way for ${account.email}: ${interrupted}. The remaining messages will be retried on the next check.`);
-    }
-
-    const allAccounts = await storage.getAccounts();
-    let imported = 0;
-    let duplicates = 0;
-    for (const result of results) {
-      if (result.email.messageId && storage.hasMessageId(result.email.messageId)) {
-        duplicates++;
-        continue;
-      }
-      // Determine the true owner of this email: if a configured account appears in
-      // the To/Cc recipients, use that account for the label — not the fetching account.
-      const toAndCc = [...(result.email.to || []), ...(result.email.cc || [])];
-      const recipientAccount = allAccounts.find(a =>
-        a.email.toLowerCase() !== account.email.toLowerCase() &&
-        toAndCc.some(r => r.email?.toLowerCase() === a.email.toLowerCase())
-      );
-      const ownerEmail = recipientAccount ? recipientAccount.email : account.email;
-      result.email.accountEmail = ownerEmail;
-      // If the sender address matches the fetching account, treat as a sent email
-      if (result.email.sender.email.toLowerCase() === account.email.toLowerCase()) {
-        result.email.folder = "sent";
-        result.email.isUnread = false;
-      }
-      let accountLabel = await storage.getLabelByName(ownerEmail);
-      if (!accountLabel) {
-        accountLabel = await storage.createLabel({ name: ownerEmail, color: "#1a73e8" });
-      }
-      const labels = [...(result.email.labels || [])];
-      if (!labels.includes(accountLabel.id)) labels.push(accountLabel.id);
-      result.email.labels = labels;
-
-      result.email = storage.applyRulesToEmail(result.email);
-
-      const created = await storage.createEmail(result.email);
-      if (result.rawAttachments.length > 0) {
-        saveAttachmentsToDisk(created.id, result.rawAttachments, storage.getAttachmentsDir());
-        addLog(userId, "info", logPrefix, `Saved ${result.rawAttachments.length} attachment(s) for "${created.subject}"`);
-      }
-      if (created.folder === "inbox") {
-        maybeSendVacationReply(userId, storage, created, account).catch(() => {});
-      }
-      imported++;
-      // Yield to the event loop between emails so HTTP requests aren't starved.
-      await new Promise(resolve => setImmediate(resolve));
-    }
-    await storage.updateAccount(accountId, { lastFetched: new Date().toISOString() });
-    const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
+    const { imported, skipMsg } = await fetchAndImport(userId, storage, account, logPrefix);
     if (imported > 0) {
       addLog(userId, "success", logPrefix, `${imported} new email(s) imported for ${account.email}${skipMsg}`);
       console.log(`[${logPrefix}] ${imported} new emails for ${account.email}${skipMsg}`);
@@ -462,56 +475,8 @@ async function runManualFetchJob(
   }
   runningFetches.set(key, Date.now());
   const proto = (account.protocol || "pop3").toUpperCase();
-  addLog(userId, "info", "Manual fetch", `Fetching emails for ${account.email} via ${proto}...`);
   try {
-    const startTime = Date.now();
-    const knownIds = storage.getKnownMessageIds();
-    const { messages: results, interrupted } = await fetchEmails(account, knownIds);
-    const fetchElapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-    addLog(userId, "info", "Manual fetch", `${proto} server returned ${results.length} message(s) for ${account.email} in ${fetchElapsed}s`);
-    if (interrupted) {
-      addLog(userId, "warn", "Manual fetch", `Connection failed part-way for ${account.email}: ${interrupted}. The remaining messages will be retried on the next check.`);
-    }
-    const allAccounts = await storage.getAccounts();
-    let imported = 0;
-    let duplicates = 0;
-    for (const result of results) {
-      if (result.email.messageId && storage.hasMessageId(result.email.messageId)) {
-        duplicates++;
-        continue;
-      }
-      const toAndCcM = [...(result.email.to || []), ...(result.email.cc || [])];
-      const recipientAccountM = allAccounts.find(a =>
-        a.email.toLowerCase() !== account.email.toLowerCase() &&
-        toAndCcM.some(r => r.email?.toLowerCase() === a.email.toLowerCase())
-      );
-      const ownerEmailM = recipientAccountM ? recipientAccountM.email : account.email;
-      result.email.accountEmail = ownerEmailM;
-      if (result.email.sender.email.toLowerCase() === account.email.toLowerCase()) {
-        result.email.folder = "sent";
-        result.email.isUnread = false;
-      }
-      let accountLabel = await storage.getLabelByName(ownerEmailM);
-      if (!accountLabel) {
-        accountLabel = await storage.createLabel({ name: ownerEmailM, color: "#1a73e8" });
-      }
-      const labels = [...(result.email.labels || [])];
-      if (!labels.includes(accountLabel.id)) labels.push(accountLabel.id);
-      result.email.labels = labels;
-      result.email = storage.applyRulesToEmail(result.email);
-      const created = await storage.createEmail(result.email);
-      if (result.rawAttachments.length > 0) {
-        saveAttachmentsToDisk(created.id, result.rawAttachments, storage.getAttachmentsDir());
-        addLog(userId, "info", "Manual fetch", `Saved ${result.rawAttachments.length} attachment(s) for "${created.subject}"`);
-      }
-      if (created.folder === "inbox") {
-        maybeSendVacationReply(userId, storage, created, account).catch(() => {});
-      }
-      imported++;
-      await new Promise(resolve => setImmediate(resolve));
-    }
-    await storage.updateAccount(account.id, { lastFetched: new Date().toISOString() });
-    const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
+    const { imported, skipMsg, interrupted } = await fetchAndImport(userId, storage, account, "Manual fetch");
     addLog(userId, "success", "Manual fetch", `${imported} new emails fetched for ${account.email} via ${proto}${skipMsg}`);
     job.status = "done";
     job.message = `Fetched ${imported} new emails via ${proto}${skipMsg}`
@@ -658,7 +623,7 @@ export async function registerRoutes(
     res.json({ id: user.id, username: user.username, displayName: user.displayName, isAdmin: true });
   });
 
-  function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  function requireAdmin<P>(req: Request<P>, res: Response, next: NextFunction): void {
     if (!req.session?.userId) {
       res.status(401).json({ message: "Not authenticated" });
       return;
