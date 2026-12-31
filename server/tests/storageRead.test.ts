@@ -53,7 +53,7 @@ test("searching message text lets other work run and finds every match", async (
   let turns = 0, searching = true;
   const tick = () => { turns++; if (searching) setImmediate(tick); };
   setImmediate(tick);
-  const found = await storage.searchEmails({ query: "needle", searchBody: true });
+  const found = await storage.searchEmails({ query: "needle" });
   searching = false;
   assert.deepEqual(subjects(found), ["Message 0", "Message 100", "Message 50"]);
   assert.ok(turns > 0, "nothing else ran during the search");
