@@ -15,10 +15,10 @@ function readHidden(): Hidden {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch { return {}; }
 }
 
-export function CollectionAlert({ problems, clockFormat, checking, onCheck, onOpenAccounts }: {
+export function CollectionAlert({ problems, clockFormat, checkingIds, onCheck, onOpenAccounts }: {
   problems: CollectionProblem[];
   clockFormat?: "12h" | "24h";
-  checking: boolean;
+  checkingIds: ReadonlySet<string>;
   onCheck: (accountIds: string[]) => void;
   onOpenAccounts: () => void;
 }) {
@@ -35,6 +35,7 @@ export function CollectionAlert({ problems, clockFormat, checking, onCheck, onOp
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
   };
 
+  const checking = shown.every(p => checkingIds.has(p.accountId));
   const single = shown.length === 1 ? shown[0] : null;
   const button = "h-9 md:h-7 px-3 rounded-full text-xs font-medium border border-[#c5221f] text-[#c5221f] hover:bg-[#c5221f]/10 disabled:opacity-60 flex items-center gap-1.5";
   return (
