@@ -94,6 +94,9 @@ export const emailSchema = z.object({
 /** hasAttachments is set on list results, which leave out the attachments themselves. */
 export type Email = z.infer<typeof emailSchema> & { hasAttachments?: boolean };
 
+/** An email that can still be taken back. The time is relative, as clocks differ between devices. */
+export type UndoableEmail = { id: string; subject: string; msLeft: number };
+
 export const insertEmailSchema = emailSchema.omit({ id: true });
 export type InsertEmail = z.infer<typeof insertEmailSchema>;
 
@@ -162,7 +165,7 @@ export const generalSettingsSchema = z.object({
   refreshInterval: z.number().default(30),
   notifyNewMail: z.boolean().default(true),
   /** How long a sent email can still be taken back. 0 sends it at once. */
-  undoSendSeconds: z.number().min(0).max(60).default(10),
+  undoSendSeconds: z.number().min(0).max(120).default(10),
   signature: z.string().default(""),
   /** The follow-up reminder that new emails start with, in days. 0 is none. */
   followUpDays: z.number().int().min(0).max(90).default(0),

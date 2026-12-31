@@ -1,5 +1,4 @@
 import type { ComposeEmail, Email } from "@shared/schema";
-import { ToastAction } from "@/components/ui/toast";
 import { toast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "./queryClient";
 
@@ -62,36 +61,30 @@ const POLL_MS = 1000;
 const MAX_POLLS = 150;
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Which call is following each email, so that sending one early doesn't report it twice. */
+const followers = new Map<string, symbol>();
+
 /**
  * Follows an email that is being sent, and says "Message sent" only once the
- * mail server took it. Until undoSeconds have passed it offers to take it back.
+ * mail server took it. Until undoSeconds have passed, UndoSendStrip shows it.
  */
 export async function reportSendResult(emailId: string, undoSeconds = 0): Promise<void> {
-  let undone: Promise<boolean> | undefined;
-  const countdown = (left: number) => `Sending in ${left} second${left === 1 ? "" : "s"}`;
-  const progress = toast(undoSeconds > 0
-    ? {
-        title: countdown(undoSeconds),
-        duration: undoSeconds * 1000 + 5000,
-        action: <ToastAction altText="Undo" onClick={() => { undone ??= undoSend(emailId); }} data-testid="button-undo-send">Undo</ToastAction>,
-      }
-    : { title: "Sending message..." });
+  const me = Symbol();
+  followers.set(emailId, me);
+  const isOver = () => undoneIds.has(emailId) || followers.get(emailId) !== me;
 
-  // Counted against the clock, because phones slow down timers in the background
-  const endsAt = Date.now() + undoSeconds * 1000;
-  for (let left = undoSeconds; left > 0 && !undone && !undoneIds.has(emailId); left = Math.ceil((endsAt - Date.now()) / 1000)) {
-    progress.update({ id: progress.id, title: countdown(left) });
-    await wait(250);
+  if (undoSeconds > 0) {
+    const endsAt = Date.now() + undoSeconds * 1000;
+    while (Date.now() < endsAt && !isOver()) await wait(250);
+    if (isOver()) return;
+  } else {
+    queryClient.invalidateQueries();
   }
-  await undone;
-  if (undoneIds.has(emailId)) {
-    progress.dismiss();
-    return;
-  }
-  progress.update({ id: progress.id, title: "Sending message...", action: undefined });
+  const progress = toast({ title: "Sending message..." });
 
   for (let i = 0; i < MAX_POLLS; i++) {
     await wait(POLL_MS);
+    if (isOver()) break;
     let email: Email;
     try {
       email = await (await apiRequest("GET", `/api/emails/${emailId}`)).json();
