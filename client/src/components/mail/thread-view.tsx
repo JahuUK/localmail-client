@@ -1,6 +1,5 @@
-import { useState, useCallback, useMemo } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import DOMPurify from "dompurify";
+import { useState, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Trash2, Archive, Star, Reply, ReplyAll, Forward, ChevronDown, Loader2, MailOpen, ChevronUp,
   ShieldCheck, AlarmClock,
@@ -12,7 +11,9 @@ import { wrapForwarded } from "@/lib/signature";
 import { AttachmentPreview } from "@/components/mail/attachments";
 import { RepliedIcon } from "@/components/mail/replied";
 import { snoozable } from "@/components/mail/snooze";
-import { LinkConfirmDialog } from "@/components/mail/link-confirm-dialog";
+import { EmailBody } from "@/components/mail/email-body";
+import { emailHtml, escapeHtml, quotableHtml } from "@/lib/emailHtml";
+import { makeSnippet } from "@shared/snippet";
 import { getAvatarColor, formatEmailDate, type ComposeDefaults } from "@/lib/mail";
 
 function ThreadEmailCard({
@@ -24,6 +25,7 @@ function ThreadEmailCard({
   onReply,
   onReplyAll,
   onForward,
+  onCompose,
 }: {
   email: Email;
   expanded: boolean;
@@ -33,79 +35,15 @@ function ThreadEmailCard({
   onReply: (fullEmail: Email) => void;
   onReplyAll: (fullEmail: Email) => void;
   onForward: (fullEmail: Email) => void;
+  onCompose: (defaults: ComposeDefaults) => void;
 }) {
-  const [linkConfirmUrl, setLinkConfirmUrl] = useState<string | null>(null);
-
   const settingsQuery = useQuery<GeneralSettings>({ queryKey: ["/api/settings"] });
-  const confirmExternalLinks = settingsQuery.data?.confirmExternalLinks !== false;
-  const trustedDomains: string[] = settingsQuery.data?.trustedDomains || [];
-
-  const queryClient = useQueryClient();
-  const addTrustedDomainMutation = useMutation({
-    mutationFn: async (domain: string) => {
-      const current: string[] = settingsQuery.data?.trustedDomains || [];
-      if (current.includes(domain)) return;
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trustedDomains: [...current, domain] }),
-      });
-      if (!res.ok) throw new Error("Failed to save trusted domain");
-      return res.json();
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/settings"] }),
-  });
-
-  const handleBodyClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const anchor = (e.target as HTMLElement).closest("a");
-    if (!anchor) return;
-    const href = anchor.href;
-    if (!href || href.startsWith("mailto:")) return;
-    if (!confirmExternalLinks) return;
-    let domain = "";
-    try { domain = new URL(href).hostname; } catch { return; }
-    if (trustedDomains.includes(domain)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setLinkConfirmUrl(href);
-  }, [confirmExternalLinks, trustedDomains]);
 
   const fullEmailQuery = useQuery<Email>({
     queryKey: [`/api/emails/${email.id}`],
     enabled: expanded,
   });
   const fullEmail = fullEmailQuery.data || email;
-  const bodyHtmlContent = fullEmail.bodyHtml || (/<[a-z][\s\S]*>/i.test(fullEmail.body) ? fullEmail.body : "");
-
-  const sanitizedHtml = useMemo(() => {
-    if (!expanded || !bodyHtmlContent) return "";
-    let html = bodyHtmlContent;
-    if (fullEmail.attachments) {
-      for (const att of fullEmail.attachments) {
-        if (att.cid) {
-          html = html.replace(
-            new RegExp(`cid:${att.cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g'),
-            `/api/emails/${email.id}/attachments/${att.id}`
-          );
-        }
-      }
-    }
-    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-      if (node.tagName === 'A') {
-        node.setAttribute('target', '_blank');
-        node.setAttribute('rel', 'noopener noreferrer');
-      }
-    });
-    const result = DOMPurify.sanitize(html, {
-      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
-      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
-      ADD_ATTR: ['target', 'rel', 'align', 'valign', 'width', 'height', 'bgcolor', 'cellpadding', 'cellspacing', 'border', 'background', 'style'],
-      ADD_TAGS: ['img', 'picture', 'source'],
-      ALLOW_DATA_ATTR: false,
-    });
-    DOMPurify.removeHook('afterSanitizeAttributes');
-    return result;
-  }, [expanded, bodyHtmlContent, fullEmail.attachments, email.id]);
 
   const toLine = email.to?.map(t => t.name || t.email).join(", ") || "";
 
@@ -126,7 +64,7 @@ function ThreadEmailCard({
             </span>
             <RepliedIcon repliedAt={email.repliedAt} clockFormat={clockFormat} />
             {!expanded && (
-              <span className="text-xs text-[#5f6368] truncate">{email.snippet}</span>
+              <span className="text-xs text-[#5f6368] truncate">{makeSnippet(email.snippet || "")}</span>
             )}
           </div>
           {expanded && toLine && (
@@ -160,22 +98,8 @@ function ThreadEmailCard({
                   {fullEmail.trackingPixelsBlocked} tracking pixel{fullEmail.trackingPixelsBlocked !== 1 ? "s" : ""} blocked
                 </div>
               )}
-              {bodyHtmlContent ? (
-                <div className="email-html-body overflow-x-auto" onClick={handleBodyClick} dangerouslySetInnerHTML={{ __html: sanitizedHtml }} />
-              ) : (
-                <pre className="text-sm text-[#3c4043] dark:text-[#bdc1c6] whitespace-pre-wrap font-sans leading-relaxed">{fullEmail.body}</pre>
-              )}
-              {fullEmail.attachments && fullEmail.attachments.some((a: { cid?: string }) => !a.cid) && (
-                <AttachmentPreview attachments={fullEmail.attachments} emailId={email.id} />
-              )}
-              {linkConfirmUrl && (
-                <LinkConfirmDialog
-                  url={linkConfirmUrl}
-                  onConfirm={() => { window.open(linkConfirmUrl, "_blank", "noopener,noreferrer"); setLinkConfirmUrl(null); }}
-                  onCancel={() => setLinkConfirmUrl(null)}
-                  onTrust={(domain) => addTrustedDomainMutation.mutate(domain)}
-                />
-              )}
+              <EmailBody email={fullEmail} onCompose={onCompose} />
+              {fullEmail.attachments && <AttachmentPreview attachments={fullEmail.attachments} html={emailHtml(fullEmail)} emailId={email.id} />}
               <div className="mt-5 flex gap-2 flex-wrap">
                 <Button size="sm" variant="outline" className="rounded-full px-4 h-8 text-[#3c4043] border-[#dadce0] hover:bg-[#f1f3f4]" onClick={() => onReply(fullEmail)} data-testid={`thread-reply-${email.id}`}>
                   <Reply className="h-3.5 w-3.5 mr-1.5" />Reply
@@ -235,23 +159,10 @@ export function ThreadView({
 
   const threadSubject = sorted[0]?.subject.replace(/^(Re|Fwd?|RE|FW?)(\[\d+\])?:\s*/gi, "").trim() || "(no subject)";
 
-  const escapeHtml = (str: string) => {
-    const div = document.createElement("div");
-    div.textContent = str;
-    return div.innerHTML;
-  };
-
-  const sanitizeForCompose = (html: string) => DOMPurify.sanitize(html, {
-    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
-    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
-    ALLOW_DATA_ATTR: false,
-  });
-
-  const buildQuotedBody = (em: Email, fullBody: string) => {
+  const buildQuotedBody = (em: Email) => {
     const dateStr = escapeHtml(format(new Date(em.date), "EEE, MMM d, yyyy 'at' h:mm a"));
     const senderStr = `${escapeHtml(em.sender.name)} &lt;${escapeHtml(em.sender.email)}&gt;`;
-    const sanitized = sanitizeForCompose(fullBody);
-    return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${sanitized}</div></div>`;
+    return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${quotableHtml(em)}</div></div>`;
   };
 
   const handleReply = (fullEmail: Email) => {
@@ -259,7 +170,7 @@ export function ThreadView({
     onOpenCompose({
       to: fullEmail.sender.email,
       subject: reSubject,
-      body: buildQuotedBody(fullEmail, fullEmail.bodyHtml || fullEmail.body),
+      body: buildQuotedBody(fullEmail),
       inReplyTo: fullEmail.messageId,
       accountEmail: fullEmail.accountEmail,
     });
@@ -276,7 +187,7 @@ export function ThreadView({
     onOpenCompose({
       to: allTo,
       subject: reSubject,
-      body: buildQuotedBody(fullEmail, fullEmail.bodyHtml || fullEmail.body),
+      body: buildQuotedBody(fullEmail),
       inReplyTo: fullEmail.messageId,
       accountEmail: fullEmail.accountEmail,
     });
@@ -289,7 +200,7 @@ export function ThreadView({
     const fwdSubject = fullEmail.subject.startsWith("Fwd:") ? fullEmail.subject : `Fwd: ${fullEmail.subject}`;
     onOpenCompose({
       subject: fwdSubject,
-      body: wrapForwarded(fwdHeader + sanitizeForCompose(fullEmail.bodyHtml || `<pre>${escapeHtml(fullEmail.body)}</pre>`)),
+      body: wrapForwarded(fwdHeader + quotableHtml(fullEmail)),
     });
   };
 
@@ -330,6 +241,7 @@ export function ThreadView({
             onReply={handleReply}
             onReplyAll={handleReplyAll}
             onForward={handleForward}
+            onCompose={onOpenCompose}
           />
         ))}
       </div>

@@ -27,6 +27,16 @@ test("POP3: downloads new messages once", async t => {
   assert.deepEqual(server.retrieved, [1, 2]);
 });
 
+test("POP3: dots and characters arrive as they were sent", async t => {
+  const html = `<img src=3D"http://a.example=\r\n..test/x=\r\n..png"> \u00a3`; // as a server sends it, with the dots doubled
+  const raw = message(1, html).replace("\r\n\r\n", "\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n");
+  const server = await startPop3([raw]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => line.startsWith("RETR") && socket.write(Buffer.from(`+OK\r\n${raw}\r\n.\r\n`, "latin1"));
+  const { messages } = await fetchPop3Emails(account("pop3", server.port), undefined, QUICK);
+  assert.equal(messages[0].email.bodyHtml?.trim(), '<img src="http://a.example.test/x.png"> \u00a3');
+});
+
 test("POP3: an empty mailbox is not an error", async t => {
   const server = await startPop3([]);
   t.after(server.close);

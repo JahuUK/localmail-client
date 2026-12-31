@@ -20,6 +20,22 @@ export interface Pop3ClientOptions {
 }
 
 /**
+ * Servers double a dot that starts a line, so it isn't taken for the end of the message.
+ * node-pop3 leaves those in, which breaks addresses ("shop..com") wherever the
+ * encoding happened to start a new line, and its RETR also garbles text that isn't UTF-8.
+ */
+export function undoDotStuffing(data: Buffer): Buffer {
+  const parts: Buffer[] = [];
+  let from = data[0] === 0x2e && data[1] === 0x2e ? 1 : 0;
+  for (let at = data.indexOf("\n..", from); at !== -1; at = data.indexOf("\n..", at + 2)) {
+    parts.push(data.subarray(from, at + 1));
+    from = at + 2;
+  }
+  parts.push(data.subarray(from));
+  return Buffer.concat(parts);
+}
+
+/**
  * node-pop3 with every command guaranteed to settle.
  *
  * On its own, node-pop3 leaves a command pending forever when the server goes
@@ -55,7 +71,16 @@ export class Pop3Client extends Pop3 {
   login() { return this.guard(() => this._connect()); }
   UIDL(msgNumber?: string | number) { return this.guard(() => super.UIDL(msgNumber)); }
   LIST(msgNumber?: string | number) { return this.guard(() => super.LIST(msgNumber)); }
-  RETR(msgNumber: number) { return this.guard(() => super.RETR(msgNumber)); }
+  /** The message exactly as it was sent. */
+  retrieve(msgNumber: number): Promise<Buffer> {
+    return this.guard(async () => {
+      await this._connect();
+      const [, stream] = await this.command("RETR", msgNumber);
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      return undoDotStuffing(Buffer.concat(chunks));
+    });
+  }
   DELE(msgNumber: number) { return this.guard(() => super.DELE(msgNumber)); }
   QUIT() { return this.guard(() => super.QUIT()); }
 

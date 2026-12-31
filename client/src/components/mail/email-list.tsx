@@ -5,6 +5,7 @@ import {
   MailOpen, ShieldCheck, Ban, AlarmClock,
 } from "lucide-react";
 import type { Email, EmailLabel, CustomFolder } from "@shared/schema";
+import { makeSnippet } from "@shared/snippet";
 import { markMatches, parseSearchQuery } from "@shared/search";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -170,6 +171,7 @@ export function EmailList({
           const repliedAt = (threadEmails.filter(e => e.folder !== "sent").pop() || latestEmail).repliedAt;
           const isStarred = threadEmails.some(e => e.isStarred);
           const hasUnread = threadEmails.some(e => e.isUnread);
+          const snippet = makeSnippet(latestEmail.snippet || "");
           const hasAttachments = threadEmails.some(e => e.hasAttachments);
           const count = threadEmails.length;
           const uniqueSenders = Array.from(new Set(threadEmails.map(e => e.sender.name)));
@@ -250,7 +252,7 @@ export function EmailList({
                   </div>
                   {/* Row 3: Snippet (standalone full-width line) */}
                   <div className="text-[12.5px] text-[#9aa0a6] truncate leading-snug flex items-center gap-1.5">
-                    <span className="truncate"><HighlightText text={latestEmail.snippet || ""} terms={query.terms} /></span>
+                    <span className="truncate"><HighlightText text={snippet} terms={query.terms} /></span>
                     {hasAttachments && <Paperclip className="h-3 w-3 flex-shrink-0" />}
                   </div>
                   {/* Row 4: Labels / account tag + Star (shown only when mobileShowTagRow is on) */}
@@ -361,7 +363,8 @@ export function EmailList({
                       </span>
                     );
                   })}
-                  <span className="text-[13px] text-[#5f6368] truncate font-normal">{" "}&mdash; <HighlightText text={latestEmail.snippet || ""} terms={query.terms} /></span>
+                  {/* Takes the space that is left, so a long preview doesn't squeeze out the subject */}
+                  <span className="flex-1 min-w-0 text-[13px] text-[#5f6368] truncate font-normal">{snippet && <>&mdash; <HighlightText text={snippet} terms={query.terms} /></>}</span>
                 </div>
 
                 {/* Attachment indicator */}

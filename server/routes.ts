@@ -1,6 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { globalStorage, verifyPassword, rehashIfNeeded, type UserStorage } from "./storage";
+import { blockTrackingPixels } from "./trackingPixels";
 import { insertMailAccountSchema, composeEmailSchema, composeAttachmentSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
 import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, deleteAttachmentFile, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
@@ -142,53 +143,6 @@ function getClientIp(req: Request): string {
   const fwd = req.headers["x-forwarded-for"];
   if (fwd) return (Array.isArray(fwd) ? fwd[0] : fwd).split(",")[0].trim();
   return req.socket?.remoteAddress || "unknown";
-}
-
-// ─── Tracking pixel detection ─────────────────────────────────────────────────
-
-function isTrackingPixelAttrs(attrs: string): boolean {
-  // 1×1 or 0×0 via HTML attributes
-  const w1 = /width\s*=\s*["']?\s*1\s*["']?/i.test(attrs);
-  const h1 = /height\s*=\s*["']?\s*1\s*["']?/i.test(attrs);
-  const w0 = /width\s*=\s*["']?\s*0\s*["']?/i.test(attrs);
-  const h0 = /height\s*=\s*["']?\s*0\s*["']?/i.test(attrs);
-  if ((w1 && h1) || (w0 && h0)) return true;
-  // 1px/0px via inline style
-  if (/width\s*:\s*[01]px/i.test(attrs) && /height\s*:\s*[01]px/i.test(attrs)) return true;
-  // Hidden via CSS
-  if (/display\s*:\s*none/i.test(attrs) || /visibility\s*:\s*hidden/i.test(attrs)) return true;
-  // Known tracking domains / path signatures in the src
-  const srcMatch = attrs.match(/src\s*=\s*["']([^"']+)["']/i);
-  if (srcMatch) {
-    const src = srcMatch[1].toLowerCase();
-    const patterns = [
-      "/track/", "/pixel/", "/open/", "/beacon/", "/trk/", "/wf/open",
-      "t.gif", "t.png", "pixel.gif", "pixel.png", "open.gif",
-      "mailchimp.com/track", "list-manage.com", "sendgrid.net/wf/",
-      "mandrillapp.com", "hubspot.com/track", "hsforms.com", "hscta.net",
-      "exacttarget.com", "salesforce.com/track", "marketo.com/trk",
-      "mktoresp.com", "mktoinsights.com", "eloqua.com/e/f", "pardot.com/l/",
-      "mailgun.com/o/", "postmark.com/track", "click.pstmrk",
-      "campaignmonitor.com/t/", "createsend.com", "cmail",
-      "klaviyo.com/open", "kmail-", "mailerlite.com/track",
-      "convertkit.com/open", "aweber.com/open", "getresponse.com/trk",
-      "constantcontact.com/track", "ctct.net", "activecampaign.com/lt",
-      "drip.com/p/", "track.customer.io", "go.sparkpostmail",
-      "rs6.net/tn", "r20.rs6.net", "app.link/track",
-    ];
-    if (patterns.some(p => src.includes(p))) return true;
-  }
-  return false;
-}
-
-function detectAndBlockTrackingPixels(html: string): { html: string; count: number } {
-  if (!html) return { html, count: 0 };
-  let count = 0;
-  const processed = html.replace(/<img\b([^>]*)>/gi, (match, attrs) => {
-    if (isTrackingPixelAttrs(attrs)) { count++; return ""; }
-    return match;
-  });
-  return { html: processed, count };
 }
 
 export { addLog, userLogs };
@@ -769,7 +723,7 @@ export async function registerRoutes(
     email.repliedAt = storage.getRepliedAt(email.messageId);
     const settings = await storage.getSettings();
     if (settings.blockTrackingPixels !== false && email.bodyHtml) {
-      const { html, count } = detectAndBlockTrackingPixels(email.bodyHtml);
+      const { html, count } = blockTrackingPixels(email.bodyHtml);
       if (count > 0) {
         addLog(userId, "info", "Privacy", `Blocked ${count} tracking pixel${count !== 1 ? "s" : ""} from ${email.sender.email} — "${email.subject}"`);
         return res.json({ ...email, bodyHtml: html, trackingPixelsBlocked: count });
@@ -790,9 +744,13 @@ export async function registerRoutes(
     const filePath = getAttachmentPath(req.params.id, req.params.attachmentId, attachment.filename, storage.getAttachmentsDir());
     if (!filePath) return res.status(404).json({ message: "Attachment file not found on disk" });
 
-    addLog(userId, "info", "Attachments", `Downloaded "${attachment.filename}" (${(attachment.size / 1024).toFixed(1)} KB) from "${email.subject}"`);
+    const preview = req.query.preview !== undefined && attachment.contentType === "application/pdf";
+    addLog(userId, "info", "Attachments", `${preview ? "Previewed" : "Downloaded"} "${attachment.filename}" (${(attachment.size / 1024).toFixed(1)} KB) from "${email.subject}"`);
     res.attachment(attachment.filename); // encodes names that a header can't hold as they are
+    // Browsers download anything marked as an attachment, even inside the preview window
+    if (preview) res.setHeader("Content-Disposition", String(res.getHeader("Content-Disposition")).replace(/^attachment/, "inline"));
     res.setHeader("Content-Type", attachment.contentType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
     res.sendFile(resolve(filePath));
   });
 

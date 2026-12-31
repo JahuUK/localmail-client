@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import ReactDOM from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import DOMPurify from "dompurify";
+import { quotableHtml } from "@/lib/emailHtml";
 import {
   Inbox as InboxIcon, Send, FileText, Trash2, Archive, Search, Star, ArrowLeft, MoreVertical, X,
   Settings, RefreshCw, Mail, Pencil, AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Loader2,
@@ -720,19 +720,10 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     if (unread.length > 0) bulkReadMutation.mutate({ ids: unread, isUnread: false });
   };
 
-  const sanitizeForCompose = (html: string) => {
-    return DOMPurify.sanitize(html, {
-      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
-      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
-      ALLOW_DATA_ATTR: false,
-    });
-  };
-
-  const buildQuotedBody = (email: Email, fullBody: string) => {
+  const buildQuotedBody = (email: Email, full: Email) => {
     const dateStr = format(new Date(email.date), "EEE, MMM d, yyyy 'at' h:mm a");
     const senderStr = `${email.sender.name} &lt;${email.sender.email}&gt;`;
-    const sanitized = sanitizeForCompose(fullBody);
-    return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${sanitized}</div></div>`;
+    return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${quotableHtml(full)}</div></div>`;
   };
 
   const handleReply = async () => {
@@ -740,7 +731,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     try {
       const res = await fetch(`/api/emails/${selectedEmail.id}`, { credentials: "include" });
       const full = await res.json();
-      const quotedBody = buildQuotedBody(selectedEmail, full.bodyHtml || full.body);
+      const quotedBody = buildQuotedBody(selectedEmail, full);
       const reSubject = selectedEmail.subject.startsWith("Re:") ? selectedEmail.subject : `Re: ${selectedEmail.subject}`;
       setComposeDefaults({
         to: selectedEmail.sender.email,
@@ -759,7 +750,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     try {
       const res = await fetch(`/api/emails/${selectedEmail.id}`, { credentials: "include" });
       const full = await res.json();
-      const quotedBody = buildQuotedBody(selectedEmail, full.bodyHtml || full.body);
+      const quotedBody = buildQuotedBody(selectedEmail, full);
       const reSubject = selectedEmail.subject.startsWith("Re:") ? selectedEmail.subject : `Re: ${selectedEmail.subject}`;
       const myAccounts = (accountsQuery.data || []).map(a => a.email.toLowerCase());
       const allTo = [selectedEmail.sender, ...(selectedEmail.to || []), ...(selectedEmail.cc || [])]
@@ -791,7 +782,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         to: addresses(full.to),
         cc: addresses(full.cc),
         subject: /^re:/i.test(full.subject) ? full.subject : `Re: ${full.subject}`,
-        body: buildQuotedBody(full, full.bodyHtml || full.body),
+        body: buildQuotedBody(full, full),
         inReplyTo: full.sentMessageId,
         references: [full.references || full.inReplyTo, full.sentMessageId].filter(Boolean).join(" ") || undefined,
         accountEmail: full.accountEmail,
@@ -813,7 +804,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       const fwdSubject = selectedEmail.subject.startsWith("Fwd:") ? selectedEmail.subject : `Fwd: ${selectedEmail.subject}`;
       setComposeDefaults({
         subject: fwdSubject,
-        body: wrapForwarded(fwdHeader + sanitizeForCompose(full.bodyHtml || full.body)),
+        body: wrapForwarded(fwdHeader + quotableHtml(full)),
       });
       setComposeOpen(true);
     } catch {}

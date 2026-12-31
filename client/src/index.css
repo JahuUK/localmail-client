@@ -103,103 +103,6 @@
   }
 }
 
-.email-html-body {
-  display: block;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
-  font-size: 14px;
-  line-height: 1.6;
-  color: #202124;
-  word-wrap: break-word;
-  overflow-wrap: break-word;
-  text-align: left;
-  max-width: 100%;
-  overflow-x: auto;
-}
-
-.email-html-body > table,
-.email-html-body > div > table,
-.email-html-body > center > table,
-.email-html-body > div[align="center"] > table {
-  margin-left: auto;
-  margin-right: auto;
-}
-
-.email-html-body table[align="center"] {
-  margin-left: auto;
-  margin-right: auto;
-}
-
-.email-html-body div[align="center"],
-.email-html-body center {
-  text-align: center;
-}
-
-.email-html-body div[align="center"] > *,
-.email-html-body center > * {
-  text-align: left;
-}
-
-.email-html-body table {
-  border-collapse: collapse;
-  max-width: 100%;
-}
-
-.email-html-body td,
-.email-html-body th {
-  word-break: break-word;
-}
-
-.email-html-body img {
-  max-width: 100%;
-  height: auto;
-}
-
-.email-html-body a {
-  color: #1a73e8;
-  text-decoration: underline;
-}
-
-.email-html-body blockquote {
-  border-left: 3px solid #dadce0;
-  margin: 8px 0;
-  padding: 4px 12px;
-  color: #5f6368;
-}
-
-.email-html-body pre,
-.email-html-body code {
-  background: #f6f8fc;
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-family: 'Courier New', Courier, monospace;
-  font-size: 13px;
-}
-
-.email-html-body pre {
-  padding: 12px;
-  overflow-x: auto;
-}
-
-.email-html-body h1, .email-html-body h2, .email-html-body h3,
-.email-html-body h4, .email-html-body h5, .email-html-body h6 {
-  margin-top: 16px;
-  margin-bottom: 8px;
-  line-height: 1.3;
-}
-
-.email-html-body p {
-  margin: 8px 0;
-}
-
-.email-html-body ul, .email-html-body ol {
-  padding-left: 24px;
-  margin: 8px 0;
-}
-
-.email-html-body li {
-  margin: 4px 0;
-}
-
 /* Restore list styles inside compose editors (Tailwind preflight strips them) */
 .compose-editor ul {
   list-style-type: disc;
@@ -214,11 +117,10 @@
 .compose-editor li {
   margin: 2px 0;
 }
-
-.email-html-body hr {
-  border: none;
-  border-top: 1px solid #e0e0e0;
-  margin: 16px 0;
+/* The same for pictures, which would leave the middle of a centred line */
+.compose-editor img {
+  display: inline;
+  vertical-align: baseline;
 }
 
 @media print {
@@ -313,23 +215,6 @@
 
   .print-email-header td:last-child {
     padding: 1.5pt 0;
-  }
-
-  .email-html-body {
-    font-size: 11pt !important;
-    line-height: 1.6 !important;
-    color: #000 !important;
-    max-width: 100% !important;
-    overflow-wrap: break-word !important;
-  }
-
-  .email-html-body a {
-    color: #000 !important;
-    text-decoration: underline !important;
-  }
-
-  .email-html-body img {
-    max-width: 100% !important;
   }
 
   pre {
@@ -559,7 +444,7 @@
 
 /* Senders design HTML mail for a white page, often with dark text and no
    background of their own, so give it one instead of showing dark on dark. */
-.dark .email-html-body {
+.dark .email-page {
   color-scheme: light;
   background-color: #ffffff;
   border-radius: 8px;
