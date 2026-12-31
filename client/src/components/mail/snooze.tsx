@@ -26,7 +26,7 @@ function SnoozeChoices({ isSnoozed, clockFormat, onSnooze, onReturn }: {
   const customTime = custom ? new Date(custom) : null;
   const inFuture = !!customTime && customTime.getTime() > Date.now();
   return (
-    <div>
+    <div className="min-w-0">
       {isSnoozed && (
         <button className={ROW} onClick={onReturn} data-testid="snooze-return">
           <span className="flex items-center gap-3"><InboxIcon className="h-4 w-4 text-[#5f6368]" />Return to inbox now</span>
@@ -74,7 +74,7 @@ export function SnoozeDialog({ emails, clockFormat, onClose, onSnooze, onReturn 
   return (
     <Dialog open={!!emails} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-w-sm w-[calc(100%-2rem)] rounded-2xl p-4 gap-3" data-testid="dialog-snooze">
-        <DialogHeader className="px-3 pt-1 text-left">
+        <DialogHeader className="px-3 pt-1 text-left min-w-0">
           <DialogTitle className="text-base font-medium">{isSnoozed ? "Change snooze" : "Snooze until"}</DialogTitle>
           <DialogDescription className="text-xs">It comes back to the top of your inbox then, or sooner if someone replies.</DialogDescription>
         </DialogHeader>

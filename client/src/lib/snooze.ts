@@ -1,4 +1,4 @@
-import { format, isThisYear } from "date-fns";
+import { differenceInDays, format } from "date-fns";
 
 /** The next morning, or a later one, at 8:00 local time. */
 function morningIn(days: number, now: Date): Date {
@@ -19,5 +19,6 @@ export function snoozePresets(now = new Date()): { id: string; label: string; ti
 
 export function formatSnoozeTime(time: Date | string, clockFormat: "12h" | "24h" = "12h"): string {
   const d = new Date(time);
-  return format(d, `EEE d MMM${isThisYear(d) ? "" : " yyyy"}, ${clockFormat === "24h" ? "HH:mm" : "h:mm a"}`);
+  const isFarOff = Math.abs(differenceInDays(d, new Date())) > 180;
+  return format(d, `EEE d MMM${isFarOff ? " yyyy" : ""}, ${clockFormat === "24h" ? "HH:mm" : "h:mm a"}`);
 }
