@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { Trash2, RefreshCw, Mail, Pencil, CheckCircle, Loader2, XCircle } from "lucide-react";
+import { AlertCircle, Trash2, RefreshCw, Mail, Pencil, CheckCircle, Loader2, XCircle } from "lucide-react";
 import { format } from "date-fns";
 import type { MailAccount } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { explainProblem, useCollectionProblems } from "@/lib/collection";
 
 function TestResultBadge({ result }: { result: { success: boolean; message: string } | null }) {
   if (!result) return null;
@@ -54,6 +55,8 @@ export function MyAccountsPanel() {
     queryKey: ["/api/accounts"],
     refetchInterval: 30000,
   });
+
+  const problems = useCollectionProblems();
 
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<{
@@ -149,6 +152,7 @@ export function MyAccountsPanel() {
               resolve();
             } else if (job.status === "error") {
               clearInterval(poll);
+              queryClient.invalidateQueries({ queryKey: ["/api/accounts/problems"] });
               toast({ title: "Fetch failed", description: job.message, variant: "destructive" });
               resolve();
             }
@@ -178,6 +182,7 @@ export function MyAccountsPanel() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/accounts/problems"] });
     },
     onError: (err: Error) => {
       toast({ title: "Failed to update account", description: err.message, variant: "destructive" });
@@ -191,6 +196,7 @@ export function MyAccountsPanel() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/accounts/problems"] });
       toast({ title: "Account removed" });
     },
   });
@@ -357,6 +363,12 @@ export function MyAccountsPanel() {
                   {account.lastFetched && (
                     <div className="text-xs text-[#9aa0a6]">Last fetched: {format(new Date(account.lastFetched), "MMM d, h:mm a")}</div>
                   )}
+                  {problems.filter(p => p.accountId === account.id).map(problem => (
+                    <div key={problem.accountId} className="flex items-start gap-2 px-3 py-2 rounded-lg text-xs bg-[#fce8e6] border border-[#f5c6c2] text-[#c5221f]" data-testid={`account-problem-${account.id}`}>
+                      <AlertCircle className="h-3.5 w-3.5 flex-shrink-0 mt-px" />
+                      <span className="min-w-0 break-words">Not collecting mail. {explainProblem(problem)}</span>
+                    </div>
+                  ))}
                   {/* Action buttons row */}
                   <div className="flex items-center gap-2 flex-wrap pt-1">
                     <Button
