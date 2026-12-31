@@ -18,6 +18,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { clearShownNotifications, isPushOn, syncPush, turnOffPush } from "@/lib/push";
 import { useBackToClose } from "@/hooks/use-back-to-close";
+import { useTabUnread } from "@/hooks/use-tab-unread";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -153,6 +154,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const emailsQuery = useQuery<{ emails: Email[]; total: number }>({
     queryKey: [queryKey],
     refetchInterval: 30_000,
+    refetchOnWindowFocus: "always",
     // While searching or paging, keep showing the current list until the new one
     // arrives. Never carry a list over from a different folder, label or account.
     placeholderData: (previous, previousQuery) =>
@@ -179,7 +181,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     }
   }, [settings?.darkMode]);
 
-  // Track inbox unread count for document title
   const allEmails = emailsQuery.data?.emails || [];
   const serverTotal = emailsQuery.data?.total ?? allEmails.length;
 
@@ -283,56 +284,15 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const unreadCountsQuery = useQuery<Record<string, number>>({
     queryKey: ["/api/emails/unread-counts"],
     refetchInterval: 30000,
+    // The tab shows this count, so keep it right while another tab is in front.
+    // Phones don't show it, and checking there would only cost battery.
+    refetchIntervalInBackground: !isMobile,
+    refetchOnWindowFocus: "always",
   });
   const unreadCounts = unreadCountsQuery.data || {};
   const inboxUnread = unreadCounts["inbox"] || 0;
 
-  useEffect(() => {
-    const totalUnread = inboxUnread;
-    document.title = totalUnread > 0 ? `(${totalUnread}) LocalMail` : "LocalMail";
-
-    // ── Favicon badge ────────────────────────────────────────────────────────
-    const SIZE = 32;
-    const canvas = document.createElement("canvas");
-    canvas.width = SIZE;
-    canvas.height = SIZE;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const img = document.createElement("img") as HTMLImageElement;
-    img.src = "/favicon.ico";
-    img.onload = () => {
-      ctx.clearRect(0, 0, SIZE, SIZE);
-      ctx.drawImage(img, 0, 0, SIZE, SIZE);
-
-      if (totalUnread > 0) {
-        const BADGE = 13;
-        const cx = SIZE - BADGE / 2 - 1;
-        const cy = BADGE / 2 + 1;
-        // Red circle
-        ctx.beginPath();
-        ctx.arc(cx, cy, BADGE / 2, 0, 2 * Math.PI);
-        ctx.fillStyle = "#d93025";
-        ctx.fill();
-        // White count
-        const label = totalUnread > 99 ? "99+" : String(totalUnread);
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `bold ${label.length > 2 ? 6 : label.length > 1 ? 7 : 9}px Arial`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label, cx, cy + 0.5);
-      }
-
-      let link = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
-      if (!link) {
-        link = document.createElement("link");
-        link.rel = "icon";
-        document.head.appendChild(link);
-      }
-      link.type = "image/png";
-      link.href = canvas.toDataURL("image/png");
-    };
-  }, [inboxUnread]);
+  useTabUnread(inboxUnread);
 
   const starMutation = useMutation({
     mutationFn: async (ids: string[]) => {
