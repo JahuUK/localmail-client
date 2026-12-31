@@ -598,7 +598,15 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     (isMobile ? "" : expanded ? " rounded-xl" : " rounded-t-xl");
 
   const panelStyle = isMobile
-    ? { position: "fixed" as const, inset: 0, zIndex: 50 }
+    ? {
+        position: "fixed" as const,
+        left: 0,
+        right: 0,
+        // Set on iPhone only, where the keyboard covers part of the page
+        top: "var(--visible-top, 0px)",
+        height: "var(--visible-height, 100%)",
+        zIndex: 50,
+      }
     : expanded
     ? {
         position: "fixed" as const,

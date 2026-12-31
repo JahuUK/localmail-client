@@ -1,3 +1,4 @@
+import { isInstalledApp, isIos } from "@/lib/ios";
 import { apiRequest } from "@/lib/queryClient";
 
 /**
@@ -5,7 +6,7 @@ import { apiRequest } from "@/lib/queryClient";
  * and service workers, on an HTTPS address (or localhost). On a plain HTTP address
  * everything here does nothing and the rest of the app works as usual.
  */
-export type PushState = "needs-https" | "unsupported" | "blocked" | "off" | "on";
+export type PushState = "needs-https" | "needs-install" | "unsupported" | "blocked" | "off" | "on";
 
 let pushOn = false;
 
@@ -25,6 +26,7 @@ async function getSubscription(): Promise<PushSubscription | null> {
 
 export async function getPushState(): Promise<PushState> {
   if (!window.isSecureContext) return "needs-https";
+  if (isIos && !isInstalledApp()) return "needs-install";
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "unsupported";
   if (Notification.permission === "denied") return "blocked";
   pushOn = Notification.permission === "granted" && !!(await getSubscription());

@@ -20,7 +20,7 @@ A self-hosted, Gmail-inspired email client. Connect your existing email accounts
 - **Email rules** — Automatically move, label, star, or mark emails on arrival
 - **Custom folders** — Create folders with colour coding alongside the standard set
 - **Auto-fetch** — Scheduled polling per account (5–60 min intervals)
-- **Phone app and notifications** — Install it on Android and hear about new mail, without email contents passing through Google ([setup](deploy/phone.md); needs HTTPS)
+- **Phone app and notifications** — Install it on Android or iPhone and hear about new mail, without email contents passing through Google or Apple ([setup](deploy/phone.md); needs HTTPS)
 - **Backup** — Local file download/restore and scheduled cloud backup (Amazon S3, Azure Blob, Google Cloud Storage)
 - **Activity logs** — Built-in log viewer for fetch, send, backup, and error events
 - **Export and print** — Download any email as a .eml file or print with a clean layout

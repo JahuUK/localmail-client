@@ -123,6 +123,18 @@
   vertical-align: baseline;
 }
 
+/* iPhone zooms in on any field with smaller text, and stays zoomed in */
+.ios :is(input, textarea, select, [contenteditable="true"]) {
+  font-size: max(16px, 1em) !important;
+}
+
+/* Holding a finger on an email opens its menu, not Safari's text selection */
+.ios [data-testid^="email-row-"] {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 @media print {
   @page {
     margin: 1.5cm;

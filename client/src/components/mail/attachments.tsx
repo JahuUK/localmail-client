@@ -8,6 +8,7 @@ import type { GeneralSettings, EmailAttachment } from "@shared/schema";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { separateAttachments } from "@/lib/emailHtml";
 import { useBackToClose } from "@/hooks/use-back-to-close";
+import { openPdfOnIos } from "@/lib/ios";
 
 function getAttachmentIcon(contentType: string) {
   if (contentType.startsWith("image/")) return Image;
@@ -93,7 +94,7 @@ export function AttachmentPreview({ attachments, html, emailId }: { attachments:
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  <button onClick={() => setPreviewAtt(att)} className="p-1.5 rounded hover:bg-[#e8eaed] dark:hover:bg-[#3c4043] text-[#5f6368]" title="Preview"><Eye className="w-4 h-4" /></button>
+                  <button onClick={() => { if (!openPdfOnIos(`/api/emails/${emailId}/attachments/${att.id}`, att.filename)) setPreviewAtt(att); }} className="p-1.5 rounded hover:bg-[#e8eaed] dark:hover:bg-[#3c4043] text-[#5f6368]" title="Preview"><Eye className="w-4 h-4" /></button>
                   <a href={`/api/emails/${emailId}/attachments/${att.id}`} download={att.filename} className="p-1.5 rounded hover:bg-[#e8eaed] dark:hover:bg-[#3c4043] text-[#5f6368]" title="Download"><Download className="w-4 h-4" /></a>
                 </div>
               </div>

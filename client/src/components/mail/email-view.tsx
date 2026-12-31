@@ -21,6 +21,7 @@ import { LabelPopover } from "@/components/mail/label-controls";
 import { EmailBody } from "@/components/mail/email-body";
 import { buildEmailDocument, emailHtml, escapeHtml, quotableHtml } from "@/lib/emailHtml";
 import type { ComposeDefaults } from "@/lib/mail";
+import { downloadUrl, isInstalledApp, isIos } from "@/lib/ios";
 
 export function EmailView({
   email,
@@ -154,6 +155,10 @@ export function EmailView({
       <table style="border-collapse:collapse">${row("From", senderDisplay)}${row("To", toList)}${row("Cc", ccList)}${row("Date", dateStr)}</table>
     </div>`;
 
+    if (isIos && isInstalledApp()) {
+      toast({ title: "Open LocalMail in Safari to print", description: "iPhone apps from the Home Screen can't open the print window." });
+      return;
+    }
     const win = window.open("", "_blank", "width=900,height=700");
     if (!win) return;
     win.document.write(buildEmailDocument(html || quotableHtml(fullEmail), email.id, fullEmail.attachments, heading, subject));
@@ -354,7 +359,7 @@ export function EmailView({
                 <Paperclip className="h-4 w-4 flex-shrink-0" />
                 Forward as attachment
               </button>
-              <button onClick={() => { window.open(`/api/emails/${email.id}/eml`, "_blank"); setMoreMenuOpen(false); }} className="w-full text-left px-3 py-1.5 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3" data-testid="menu-download-eml">
+              <button onClick={() => { downloadUrl(`/api/emails/${email.id}/eml`, "message.eml"); setMoreMenuOpen(false); }} className="w-full text-left px-3 py-1.5 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3" data-testid="menu-download-eml">
                 <Download className="h-4 w-4 flex-shrink-0" />
                 Download as .eml
               </button>
