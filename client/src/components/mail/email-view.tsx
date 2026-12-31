@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { wrapForwarded } from "@/lib/signature";
+import { RepliedLine } from "@/components/mail/replied";
 import { AttachmentPreview } from "@/components/mail/attachments";
 import { InlineReplyComposer } from "@/components/mail/inline-reply-composer";
 import { LabelPopover } from "@/components/mail/label-controls";
@@ -486,9 +487,12 @@ export function EmailView({
         <div className="px-4 md:px-6 py-4 md:py-6 min-w-0">
           {/* Subject + Labels */}
           <div className="flex items-start gap-2 mb-6">
-            <h1 className="text-lg md:text-[22px] font-normal text-[#202124] leading-6 md:leading-7 flex-1 min-w-0 break-words">
-              {fullEmail.subject}
-            </h1>
+            <div className="flex-1 min-w-0">
+              <h1 className="text-lg md:text-[22px] font-normal text-[#202124] leading-6 md:leading-7 break-words">
+                {fullEmail.subject}
+              </h1>
+              <RepliedLine repliedAt={email.repliedAt} clockFormat={clockFormat} />
+            </div>
             <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full flex-shrink-0 hover:bg-[#f1f3f4] transition-colors" onClick={onStar} title={email.isStarred ? "Remove star" : "Add star"}>
               <Star className={`h-5 w-5 ${email.isStarred ? "fill-[#f4b400] text-[#f4b400]" : "text-[#c4c7c5]"}`} />
             </Button>
