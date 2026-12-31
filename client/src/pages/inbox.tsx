@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import ReactDOM from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { NO_ACCOUNT_TOAST, reportSendResult, submitEmail } from "@/lib/sendEmail";
 import DOMPurify from "dompurify";
 import {
   Inbox as InboxIcon,
@@ -110,11 +111,15 @@ import {
 import { adoptSignature, applySignature, isBlankSignature, resolveSignature, wrapForwarded, type AppliedSignature } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 
+/** inDraft: already stored with the saved draft, as when a scheduled message was cancelled */
+type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; inDraft?: boolean };
+
 type ComposeDefaults = {
   to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
   inReplyTo?: string; references?: string; accountEmail?: string;
   accountId?: string;
   draftId?: string;
+  attachments?: ComposeAttachment[];
   // The body has been in an editor before, so its signature is already in place (or was deleted)
   hasSignature?: boolean;
 };
@@ -645,6 +650,16 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     }
     try {
       const draft: Email = await (await apiRequest("GET", `/api/emails/${id}`)).json();
+      const attachments = await Promise.all((draft.attachments || []).filter(a => !a.cid).map(async (a): Promise<ComposeAttachment> => {
+        const blob = await (await apiRequest("GET", `/api/emails/${id}/attachments/${a.id}`)).blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        return { name: a.filename, size: a.size, type: a.contentType, dataUrl, inDraft: true };
+      }));
       const addresses = (list?: { email: string }[]) => (list || []).map(p => p.email).join(", ");
       setComposeDefaults({
         draftId: draft.id,
@@ -657,6 +672,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         references: draft.references,
         // Drafts saved by older versions hold the account's id here, not its address
         accountId: accounts.find(a => a.email === draft.accountEmail || a.id === draft.accountEmail)?.id,
+        attachments,
         hasSignature: true,
       });
       dismiss();
@@ -2699,6 +2715,7 @@ function EmailView({
   const trustedDomains: string[] = settingsQuery.data?.trustedDomains || [];
 
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { toast: emailViewToast } = useToast();
   const [isRedownloading, setIsRedownloading] = useState(false);
 
@@ -3106,15 +3123,32 @@ function EmailView({
           </div>
 
           {fullEmail.scheduledFor && fullEmail.folder === "scheduled" && (
-            <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-lg bg-[#e8f0fe] border border-[#c5d9f7] text-sm text-[#0b57d0]" data-testid="banner-scheduled">
+            <div className={`flex flex-wrap items-center gap-2 mb-4 px-3 py-2 rounded-lg border text-sm ${fullEmail.scheduleHeld ? "bg-[#fef7e0] border-[#f5d565] text-[#b06000]" : "bg-[#e8f0fe] border-[#c5d9f7] text-[#0b57d0]"}`} data-testid="banner-scheduled">
               <Clock className="h-4 w-4 flex-shrink-0" />
-              <span className="flex-1">
-                Scheduled to send {new Date(fullEmail.scheduledFor).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+              <span className="flex-1 min-w-[200px]">
+                {fullEmail.scheduleHeld && <>{fullEmail.scheduleHeld}<br /></>}
+                {fullEmail.scheduleHeld ? "It was scheduled for " : "Scheduled to send "}{new Date(fullEmail.scheduledFor).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
               </span>
               <Button
                 variant="outline"
                 size="sm"
-                className="text-xs h-7 border-[#0b57d0] text-[#0b57d0] hover:bg-[#0b57d0] hover:text-white"
+                className="text-xs h-7 border-current bg-transparent"
+                onClick={async () => {
+                  try {
+                    await apiRequest("POST", `/api/emails/${email.id}/retry-send`);
+                    reportSendResult(email.id);
+                  } catch (err: any) {
+                    toast({ title: "Not sent", description: err.message, variant: "destructive" });
+                  }
+                }}
+                data-testid="button-send-scheduled-now"
+              >
+                Send now
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-xs h-7 border-current bg-transparent"
                 onClick={async () => {
                   try {
                     await apiRequest("PATCH", `/api/emails/${email.id}/cancel-scheduled`);
@@ -3126,14 +3160,18 @@ function EmailView({
                 }}
                 data-testid="button-cancel-scheduled"
               >
-                Cancel
+                Move to Drafts
               </Button>
             </div>
           )}
           {fullEmail.sendStatus === "sending" && (
             <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-lg bg-[#fef7e0] border border-[#f5d565] text-sm text-[#b06000]" data-testid="banner-sending">
               <div className="w-3 h-3 border-2 border-[#b06000] border-t-transparent rounded-full animate-spin flex-shrink-0" />
-              <span className="flex-1">Sending this email...</span>
+              <span className="flex-1">
+                {fullEmail.nextSendAt
+                  ? `Not sent yet: ${fullEmail.sendError}. Trying again at ${new Date(fullEmail.nextSendAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.`
+                  : "Sending this email..."}
+              </span>
               <Button
                 variant="outline"
                 size="sm"
@@ -3141,8 +3179,7 @@ function EmailView({
                 onClick={async () => {
                   try {
                     await apiRequest("POST", `/api/emails/${email.id}/retry-send`);
-                    queryClient.invalidateQueries();
-                    toast({ title: "Retrying send..." });
+                    reportSendResult(email.id);
                   } catch (err: any) {
                     toast({ title: "Retry failed", description: err.message, variant: "destructive" });
                   }
@@ -3156,7 +3193,10 @@ function EmailView({
           {fullEmail.sendStatus === "failed" && (
             <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-lg bg-[#fce8e6] border border-[#f5c6c2] text-sm text-[#c5221f]" data-testid="banner-send-failed">
               <AlertCircle className="h-4 w-4 flex-shrink-0" />
-              <span className="flex-1">Failed to send: {fullEmail.sendError || "Unknown error"}</span>
+              <span className="flex-1">
+                Failed to send: {fullEmail.sendError || "Unknown error"}
+                {!fullEmail.sendAccountId && " Files attached to this older email were not saved, so a retry sends it without them."}
+              </span>
               <Button
                 variant="outline"
                 size="sm"
@@ -3164,8 +3204,7 @@ function EmailView({
                 onClick={async () => {
                   try {
                     await apiRequest("POST", `/api/emails/${email.id}/retry-send`);
-                    queryClient.invalidateQueries();
-                    toast({ title: "Retrying send..." });
+                    reportSendResult(email.id);
                   } catch (err: any) {
                     toast({ title: "Retry failed", description: err.message, variant: "destructive" });
                   }
@@ -3488,6 +3527,7 @@ function InlineReplyComposer({
   const [attachments, setAttachments] = useState<{ name: string; size: number; type: string; dataUrl: string }[]>([]);
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
+  const [sending, setSending] = useState(false);
   const [contactSuggestions, setContactSuggestions] = useState<{name: string; email: string}[]>([]);
   const [activeContactField, setActiveContactField] = useState<"to" | "cc" | "bcc" | null>(null);
   const [contactQuery, setContactQuery] = useState("");
@@ -3528,12 +3568,13 @@ function InlineReplyComposer({
   useEffect(() => {
     if (smtpAccounts.length > 0 && !accountChosenRef.current) {
       accountChosenRef.current = true;
+      const onlyAccountId = smtpAccounts.length === 1 ? smtpAccounts[0].id : "";
       if (defaultSendAccountId === "__smart__" && defaults.accountEmail) {
         const match = smtpAccounts.find(a => a.email.toLowerCase() === defaults.accountEmail!.toLowerCase());
-        setSelectedAccountId(match?.id || "");
+        setSelectedAccountId(match?.id || onlyAccountId);
       } else {
         const defaultExists = smtpAccounts.some(a => a.id === defaultSendAccountId);
-        setSelectedAccountId(defaultExists ? defaultSendAccountId : "");
+        setSelectedAccountId(defaultExists ? defaultSendAccountId : onlyAccountId);
       }
     }
   }, [smtpAccounts, defaultSendAccountId]);
@@ -3752,40 +3793,32 @@ function InlineReplyComposer({
     setContactSuggestions([]);
   };
 
-  const fireAndForgetSend = (data: any) => {
-    fetch("/api/emails/compose", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify(data),
-    }).then(async (res) => {
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ message: "Send failed" }));
-        toast({ title: "Send failed", description: err.message, variant: "destructive" });
-      }
-      queryClient.invalidateQueries();
-    }).catch(() => {
-      toast({ title: "Send failed", description: "Network error", variant: "destructive" });
-    });
-  };
-
-  const handleSend = () => {
-    if (!to || !subject) return;
-    const data: any = {
-      accountId: selectedAccountId || undefined,
-      to,
-      subject,
-      body,
-      inReplyTo: defaults.inReplyTo || undefined,
-      references: defaults.references || undefined,
-    };
-    if (cc) data.cc = cc;
-    if (bcc) data.bcc = bcc;
-    if (attachments.length > 0) data.attachments = attachments;
-
-    fireAndForgetSend(data);
-    toast({ title: "Message sent" });
-    onClose();
+  const handleSend = async () => {
+    if (!to || !subject || sending) return;
+    if (!selectedAccountId) {
+      toast(NO_ACCOUNT_TOAST);
+      return;
+    }
+    setSending(true);
+    try {
+      const saved = await submitEmail({
+        accountId: selectedAccountId,
+        to,
+        cc: cc || undefined,
+        bcc: bcc || undefined,
+        subject,
+        body,
+        inReplyTo: defaults.inReplyTo || undefined,
+        references: defaults.references || undefined,
+        attachments: attachments.length > 0 ? attachments : undefined,
+      });
+      reportSendResult(saved.id);
+      onClose();
+    } catch (err: any) {
+      toast({ title: "Not sent", description: err.message, variant: "destructive" });
+    } finally {
+      setSending(false);
+    }
   };
 
   const getCurrentState = () => ({
@@ -3960,12 +3993,12 @@ function InlineReplyComposer({
         <div className="flex flex-wrap items-center gap-1">
           <Button
             onClick={handleSend}
-            disabled={!to || !subject}
+            disabled={!to || !subject || sending}
             className="rounded-full px-6 h-9"
             style={{ backgroundColor: "#0b57d0" }}
             data-testid="button-inline-send"
           >
-            Send
+            {sending ? "Sending..." : "Send"}
           </Button>
 
           <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
@@ -4183,7 +4216,7 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
   const [expanded, setExpanded] = useState(false);
   const [initialized, setInitialized] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
-  const [attachments, setAttachments] = useState<{ name: string; size: number; type: string; dataUrl: string }[]>([]);
+  const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [inReplyTo, setInReplyTo] = useState<string | undefined>();
   const [references, setReferences] = useState<string | undefined>();
@@ -4246,6 +4279,7 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
         setDraftId(defaults.draftId);
         draftIdRef.current = defaults.draftId;
         if (!defaults.body) setBody("");
+        if (defaults.attachments) setAttachments(defaults.attachments);
       }
       if (defaults.body) {
         const quoteIdx = defaults.body.indexOf('<div class="gmail_quote">');
@@ -4307,17 +4341,19 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
   const accounts = accountsQuery.data || [];
   const smtpAccounts = accounts.filter(a => a.smtpHost);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     if (open && !initialized && smtpAccounts.length > 0) {
+      const onlyAccountId = smtpAccounts.length === 1 ? smtpAccounts[0].id : "";
       if (defaults?.accountId !== undefined) {
         setSelectedAccountId(defaults.accountId);
       } else if (defaultSendAccountId === "__smart__" && defaults?.accountEmail) {
         const match = smtpAccounts.find(a => a.email.toLowerCase() === defaults.accountEmail!.toLowerCase());
-        setSelectedAccountId(match?.id || "");
+        setSelectedAccountId(match?.id || onlyAccountId);
       } else {
         const defaultExists = smtpAccounts.some(a => a.id === defaultSendAccountId);
-        setSelectedAccountId(defaultExists ? defaultSendAccountId : "");
+        setSelectedAccountId(defaultExists ? defaultSendAccountId : onlyAccountId);
       }
       setInitialized(true);
     }
@@ -4391,6 +4427,8 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
 
   const deleteDraft = async () => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    // A first save still running would otherwise leave a draft behind
+    while (savingRef.current) await savingRef.current;
     const id = draftIdRef.current;
     if (id) {
       try {
@@ -4600,87 +4638,56 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
     return (bytes / (1024 * 1024)).toFixed(1) + " MB";
   };
 
-  const fireAndForgetSend = () => {
-    const payload = {
-      to, cc: cc || undefined, bcc: bcc || undefined, subject, body,
-      accountId: selectedAccountId || undefined,
-      inReplyTo: inReplyTo || undefined,
-      references: references || undefined,
-      attachments: attachments.length > 0 ? attachments.map(a => ({ name: a.name, size: a.size, type: a.type, dataUrl: a.dataUrl })) : undefined,
-    };
-    fetch("/api/emails/compose", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify(payload),
-    }).then(async (res) => {
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ message: "Send failed" }));
-        toast({ title: "Send failed", description: err.message, variant: "destructive" });
+  /** Hands the email to the server. The window and the draft stay until it is accepted. */
+  const submit = async (sendAt?: Date) => {
+    if (!to || !subject || sending) return;
+    if (!selectedAccountId) {
+      toast(NO_ACCOUNT_TOAST);
+      return;
+    }
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    setSending(true);
+    try {
+      const saved = await submitEmail({
+        accountId: selectedAccountId,
+        to,
+        cc: cc || undefined,
+        bcc: bcc || undefined,
+        subject,
+        body,
+        inReplyTo,
+        references,
+        scheduledFor: sendAt?.toISOString(),
+        attachments: attachments.length > 0 ? attachments : undefined,
+      });
+      if (sendAt) {
+        const label = sendAt.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+        toast({ title: "Email scheduled", description: `Will send ${label}` });
+      } else {
+        reportSendResult(saved.id);
       }
-      queryClient.invalidateQueries();
-    }).catch(() => {
-      toast({ title: "Send failed", description: "Network error", variant: "destructive" });
-    });
+      await deleteDraft();
+      resetForm();
+      onClose();
+    } catch (err: any) {
+      toast({ title: sendAt ? "Not scheduled" : "Not sent", description: err.message, variant: "destructive" });
+    } finally {
+      setSending(false);
+    }
   };
 
-  const handleSend = () => {
-    const draftToDelete = draftIdRef.current;
-    const cleanupDraft = () => {
-      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
-      if (draftToDelete) {
-        fetch(`/api/drafts/${draftToDelete}`, { method: "DELETE", credentials: "include" }).catch(() => {});
-      }
-    };
-
-    fireAndForgetSend();
-    cleanupDraft();
-    toast({ title: "Message sent" });
-    resetForm();
-    onClose();
-  };
+  const handleSend = () => submit();
 
   const handleScheduleSend = () => {
-    if (!scheduledFor) return;
-    const draftToDelete = draftIdRef.current;
-    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
-    if (draftToDelete) {
-      fetch(`/api/drafts/${draftToDelete}`, { method: "DELETE", credentials: "include" }).catch(() => {});
-    }
-    const payload = {
-      to, cc: cc || undefined, bcc: bcc || undefined, subject, body,
-      accountId: selectedAccountId || undefined,
-      inReplyTo: inReplyTo || undefined,
-      references: references || undefined,
-      scheduledFor,
-      attachments: attachments.length > 0 ? attachments.map(a => ({ name: a.name, size: a.size, type: a.type, dataUrl: a.dataUrl })) : undefined,
-    };
-    fetch("/api/emails/compose", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify(payload),
-    }).then(async (res) => {
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ message: "Schedule failed" }));
-        toast({ title: "Schedule failed", description: err.message, variant: "destructive" });
-        return;
-      }
-      queryClient.invalidateQueries();
-    }).catch(() => {
-      toast({ title: "Schedule failed", description: "Network error", variant: "destructive" });
-    });
-    const d = new Date(scheduledFor);
-    const label = d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    toast({ title: "Email scheduled", description: `Will send ${label}` });
-    resetForm();
-    onClose();
+    // The field holds local time. Sending it as it is would make the server read it in its own time zone.
+    if (scheduledFor) submit(new Date(scheduledFor));
   };
 
   const closingRef = useRef(false);
   /** Answers false if the message could not be saved and so stays open. */
   const handleClose = async (): Promise<boolean> => {
     if (closingRef.current) return true;
+    if (sending) return false;
     closingRef.current = true;
     try {
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
@@ -4692,7 +4699,7 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
         }
         toast({
           title: "Draft saved",
-          description: attachments.length > 0 ? "Attachments aren't kept with drafts, so add them again before sending." : undefined,
+          description: attachments.some(a => !a.inDraft) ? "Attachments aren't kept with drafts, so add them again before sending." : undefined,
         });
       }
       resetForm();
@@ -4903,12 +4910,12 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
         <div className="flex flex-wrap items-center gap-1">
           <Button
             onClick={handleSend}
-            disabled={!to || !subject}
+            disabled={!to || !subject || sending}
             className="rounded-full px-6 h-9"
             style={{ backgroundColor: "#0b57d0" }}
             data-testid="button-send"
           >
-            Send
+            {sending ? "Sending..." : "Send"}
           </Button>
 
           {/* Schedule send */}
@@ -4928,7 +4935,7 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
                   type="datetime-local"
                   className="w-full text-sm border border-[#dadce0] rounded-lg px-3 py-2 focus:outline-none focus:border-[#0b57d0] bg-white"
                   value={scheduledFor}
-                  min={new Date(Date.now() + 60000).toISOString().slice(0, 16)}
+                  min={format(new Date(Date.now() + 60000), "yyyy-MM-dd'T'HH:mm")}
                   onChange={e => setScheduledFor(e.target.value)}
                   data-testid="input-schedule-time"
                 />
@@ -4936,7 +4943,7 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
                   <div className="mt-2 flex gap-2">
                     <Button
                       onClick={handleScheduleSend}
-                      disabled={!to || !subject}
+                      disabled={!to || !subject || sending}
                       className="flex-1 rounded-full h-8 text-xs"
                       style={{ backgroundColor: "#0b57d0" }}
                       data-testid="button-confirm-schedule"
@@ -7576,6 +7583,7 @@ function BackupSettings() {
       if (data.success) {
         queryClient.invalidateQueries({ queryKey: ["/api/backup/list"] });
         queryClient.invalidateQueries({ queryKey: ["/api/backup/config"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/backup/status"] });
       }
     } catch (err: any) {
       toast({ title: "Backup failed", description: err.message, variant: "destructive" });
@@ -7590,6 +7598,7 @@ function BackupSettings() {
     try {
       const res = await apiRequest("POST", "/api/backup/restore", { fileName });
       const data = await res.json();
+      if (data.success) queryClient.invalidateQueries();
       toast({ title: data.success ? "Restore completed" : "Restore failed", description: data.message, variant: data.success ? "default" : "destructive" });
     } catch (err: any) {
       toast({ title: "Restore failed", description: err.message, variant: "destructive" });
@@ -7630,6 +7639,7 @@ function BackupSettings() {
       formData.append("backup", file);
       const res = await fetch("/api/backup/local/restore", { method: "POST", body: formData, credentials: "include" });
       const data = await res.json();
+      if (data.success) queryClient.invalidateQueries();
       toast({ title: data.success ? "Restore completed" : "Restore failed", description: data.message, variant: data.success ? "default" : "destructive" });
     } catch (err: any) {
       toast({ title: "Restore failed", description: err.message, variant: "destructive" });
@@ -7647,6 +7657,9 @@ function BackupSettings() {
       <div>
         <h3 className="text-base font-medium text-[#202124] mb-1">Local Backup</h3>
         <p className="text-sm text-[#5f6368]">Download a backup file to your computer or restore from a local file</p>
+        <p className="text-sm text-[#5f6368] mt-2" data-testid="text-backup-key-note">
+          Backups do not include your encryption key. To restore on a new server you need the same ENCRYPTION_KEY, so keep a copy of it somewhere safe.
+        </p>
       </div>
 
       <div className="flex items-center gap-3 flex-wrap">
@@ -7772,7 +7785,7 @@ function BackupSettings() {
 
         <div className="flex items-center gap-3 pt-2">
           <div className="flex items-center gap-2">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="w-4 h-4 accent-[#1a73e8]" data-testid="checkbox-backup-enabled" />
+            <input type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); if (e.target.checked && schedule === "manual") setSchedule("daily"); }} className="w-4 h-4 accent-[#1a73e8]" data-testid="checkbox-backup-enabled" />
             <Label className="text-sm">Enable scheduled backups</Label>
           </div>
           {enabled && (
@@ -7831,11 +7844,11 @@ function BackupSettings() {
             {lastBackup && (
               <p className="text-xs text-[#5f6368] mt-0.5">
                 Last backup: {format(new Date(lastBackup), "MMM d, yyyy h:mm a")}
-                {lastStatus && (
-                  <span className={`ml-2 ${lastStatus === "success" ? "text-green-600" : "text-red-600"}`}>
-                    ({lastStatus})
-                  </span>
-                )}
+              </p>
+            )}
+            {lastStatus === "failed" && (
+              <p className="text-xs text-red-600 mt-0.5" data-testid="text-backup-failed">
+                The latest attempt failed: {configQuery.data?.lastBackupMessage || "unknown error"}
               </p>
             )}
           </div>

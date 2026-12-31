@@ -61,6 +61,15 @@ export const emailSchema = z.object({
   sendStatus: z.enum(["sending", "sent", "failed"]).optional(),
   sendError: z.string().optional(),
   scheduledFor: z.string().optional(),
+  /** Why a scheduled email is waiting for a decision instead of being sent. */
+  scheduleHeld: z.string().optional(),
+  /** Id of the account to send from. */
+  sendAccountId: z.string().optional(),
+  sendAttempts: z.number().optional(),
+  /** When the next automatic attempt is due, after a failed one. */
+  nextSendAt: z.string().optional(),
+  inReplyTo: z.string().optional(),
+  references: z.string().optional(),
   trackingPixelsBlocked: z.number().optional(),
 });
 
