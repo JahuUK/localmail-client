@@ -112,7 +112,7 @@ export function SecurityPanel() {
     <SettingsPage title="Privacy & security" subtitle="Protection against tracking, unsafe links and dangerous attachments in the emails you receive" isPending={isPending}>
       <ToggleRow
         label="Block tracking pixels"
-        description="Silently remove invisible 1×1 images senders embed to detect if and when you open their email."
+        description="Remove the invisible images that senders embed to detect if and when you open their email. Visible pictures still load from the internet, so a sender can sometimes tell from those."
         checked={s.blockTrackingPixels !== false}
         onChange={(v) => update({ blockTrackingPixels: v })}
         testId="toggle-block-tracking-pixels"

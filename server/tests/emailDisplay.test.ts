@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeSnippet } from "@shared/snippet";
+import { looksLikeHtml } from "@shared/html";
 import { blockTrackingPixels } from "../trackingPixels";
-import { adaptCss, looksLikeHtml, normaliseCid, parseMailto, resolveUrl, splitLinks } from "../../client/src/lib/emailText";
+import { adaptCss, normaliseCid, parseMailto, resolveUrl, splitLinks } from "../../client/src/lib/emailText";
 
 const isBlocked = (img: string) => blockTrackingPixels(`<p>a</p>${img}<p>b</p>`).count === 1;
 
@@ -17,6 +18,21 @@ test("tracking pixels are removed", () => {
     '<img alt="a > b" src="https://x.test/a" width="1" height="1">',
     '<img src="https://x.us1.list-manage.com/track/open.php?u=1" height="1">',
     '<img src="https://track.customer.io/e/o/abc">',
+    '<img src="https://abc.r.eu-west-1.awstrack.me/I0/0102/x=1" alt="logo">',
+    '<img src="https://x.test/a" height="1">',
+    '<img src="https://x.test/a" width="2" height="2">',
+    '<img src="https://x.test/a" style="width:0.1em;height:0.1em">',
+    '<img src="https://x.test/a" style="opacity:0">',
+    '<img src="https://x.test/a" style="max-height:0">',
+    '<img class="x" src="https://x.test/a" style="display:none">',
+    '<style>.x{width:1px;height:1px}</style><img class="x" src="https://x.test/a">',
+    '<div style="display:none"><table><tr><td><img src="https://x.test/a"></table></div>',
+    '<image src="https://x.test/a" width="1" height="1">',
+    '<img/src="https://x.test/a"/width="1"/height="1">',
+    '<table background="https://x.test/a" width="1" height="1"></table>',
+    '<div style="background:url(https://x.test/a);width:1px;height:1px"></div>',
+    '<video poster="https://x.test/a" width="1" height="1"></video>',
+    '<style>@media print{#_t{background-image:url("https://x.emltrk.com/x?p")}}</style>',
   ]) assert.ok(isBlocked(img), img);
 });
 
@@ -30,7 +46,11 @@ test("real pictures are not mistaken for tracking pixels", () => {
     '<img src="https://files.constantcontact.ctct.net/logo.png" width="180">',
     '<img src="https://x.test/open/hero.png" width="600">',
     '<img src="https://x.test/track/map.png" alt="Where your parcel is">',
-    '<img class="mobile-only" src="https://x.test/m.png" style="display:none">',
+    '<style>@media (max-width:600px){.mobile-only{display:block !important}}</style><img class="mobile-only" src="https://x.test/m.png" style="display:none">',
+    '<style>.m{display:none} @media (max-width:600px){ .m{display:block} }</style><div class="m"><img src="https://x.test/m.png"></div>',
+    '<style>@media all{.desktop{color:red}} .outer .x{width:1px;height:1px}</style><img class="x desktop" src="https://x.test/m.png">',
+    '<div style="font-size:0;max-height:100px"><img src="https://x.test/m.png" style="opacity:1;max-width:100%"></div>',
+    '<table background="https://x.test/bg.jpg" width="600" height="1"></table>',
   ]) assert.ok(!isBlocked(img), img);
   assert.equal(blockTrackingPixels('<img src="a" width="1" height="1">x').html, "x");
 });
@@ -96,4 +116,14 @@ test("previews skip a sender's styles at the start", () => {
   assert.equal(makeSnippet("\n96\n\ntd, th, div, p, a {font-family: Arial;}\n@media (max-width: 600px) { .a { width: 100% } }\nYour order is ready"), "Your order is ready");
   assert.equal(makeSnippet("96 people came to the show"), "96 people came to the show");
   assert.equal(makeSnippet("Use the tag {name: x} here"), "Use the tag {name: x} here");
+});
+
+test("removing trackers leaves the rest of the message exactly as it was", () => {
+  const rest = `<P Class=a>1 &lt; 2 &amp caf&eacute;<br/>é\r\n<b><i>x</b></i><td style='background:none;color:"red"'>`;
+  const { html, count, loadsPictures } = blockTrackingPixels(`${rest}<img src="https://x.test/a" width=1 height=1>${rest}`);
+  assert.equal(html, rest + rest);
+  assert.equal(count, 1);
+  assert.equal(loadsPictures, false);
+  assert.equal(blockTrackingPixels('<img src="https://x.test/hero.jpg">').loadsPictures, true);
+  assert.equal(blockTrackingPixels("<div>".repeat(20000)).count, 0);
 });

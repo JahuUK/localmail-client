@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import type { Email, EmailAttachment } from "@shared/schema";
-import { adaptCss, looksLikeHtml, normaliseCid, resolveUrl, splitLinks } from "@/lib/emailText";
+import { looksLikeHtml } from "@shared/html";
+import { adaptCss, normaliseCid, resolveUrl, splitLinks } from "@/lib/emailText";
 
 const FORBID_TAGS = ["script", "iframe", "object", "embed", "form", "input", "textarea", "button"];
 
@@ -12,7 +13,7 @@ export const emailHtml = (email: Pick<Email, "body" | "bodyHtml">): string =>
   email.bodyHtml || (looksLikeHtml(email.body || "") ? email.body : "");
 
 export const sanitizeForCompose = (html: string): string =>
-  DOMPurify.sanitize(html, { FORBID_TAGS: [...FORBID_TAGS, "style"], ALLOW_DATA_ATTR: false });
+  DOMPurify.sanitize(html, { FORBID_TAGS: [...FORBID_TAGS, "style", "video", "audio"], ALLOW_DATA_ATTR: false });
 
 /** An email's contents to quote or forward. Plain text keeps its line breaks and anything in <brackets>. */
 export function quotableHtml(email: Pick<Email, "body" | "bodyHtml">): string {
