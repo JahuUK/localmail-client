@@ -16,6 +16,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
+import { clearShownNotifications, isPushOn, syncPush, turnOffPush } from "@/lib/push";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -190,7 +191,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       : [];
     knownInboxIdsRef.current = new Set([...Array.from(known || []), ...latest.map(e => e.id)]);
     oldestWatchedRef.current = latest.length < NOTIFY_WINDOW ? 0 : Math.min(...latest.map(e => new Date(e.date).getTime()));
-    if (!notifyEnabled || fresh.length === 0) return;
+    // With push on, the service worker shows these, also while LocalMail is closed
+    if (!notifyEnabled || fresh.length === 0 || isPushOn()) return;
     const single = fresh.length === 1 ? fresh[0] : null;
     try {
       const n = new Notification(single ? `New email from ${single.sender.name || single.sender.email}` : `${fresh.length} new messages`, {
@@ -399,6 +401,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
 
   const logoutMutation = useMutation({
     mutationFn: async () => {
+      await turnOffPush(); // while still signed in, so the server forgets this device
       const res = await apiRequest("POST", "/api/auth/logout");
       return res.json();
     },
@@ -570,6 +573,52 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     }
   };
   openFromNotificationRef.current = handleSelectEmail;
+
+  /** Opens what a phone notification was about: one email, or the inbox for several. */
+  const openFromPush = async (emailId: string | null) => {
+    setSettingsOpen(false);
+    handleFolderClick("inbox");
+    queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/emails") });
+    if (!emailId) return;
+    try {
+      handleSelectEmail(await (await apiRequest("GET", `/api/emails/${encodeURIComponent(emailId)}`)).json());
+    } catch {
+      toast({ title: "Could not open that message", description: "It may have been deleted." });
+    }
+  };
+  const openFromPushRef = useRef(openFromPush);
+  openFromPushRef.current = openFromPush;
+
+  useEffect(() => {
+    // Started from a notification while LocalMail was closed
+    const url = new URL(window.location.href);
+    const emailId = url.searchParams.get("email");
+    if (emailId) {
+      url.searchParams.delete("email");
+      window.history.replaceState(window.history.state, "", url);
+      openFromPushRef.current(emailId);
+    }
+
+    syncPush();
+    clearShownNotifications();
+    // Only the mail lists: refreshing everything would reset a settings form being filled in
+    const refreshMail = () => queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/emails") });
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      clearShownNotifications();
+      if (isPushOn()) refreshMail();
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "open") openFromPushRef.current(event.data.emailId ?? null);
+      if (event.data?.type === "new-mail") refreshMail();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
+    };
+  }, []);
 
   const handleSelectThread = (emailsInThread: Email[]) => {
     setSelectedThreadEmails(emailsInThread);

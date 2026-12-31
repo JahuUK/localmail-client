@@ -1,6 +1,7 @@
 import { useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryClient as qc } from "./lib/queryClient";
+import { turnOffPush } from "./lib/push";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -58,6 +59,7 @@ function AppContent() {
   }
 
   const handleLogout = async () => {
+    await turnOffPush();
     await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
     queryClient.clear();
     setAuthScreen("welcome");

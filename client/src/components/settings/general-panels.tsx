@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { X, Bell, BellOff } from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import {
   useSettingsPanel, PanelHeader, SettingRow, TOGGLE, SettingSection, PILL,
 } from "@/components/settings/shared";
+import { DeviceNotifications, InstallApp } from "@/components/settings/device-notifications";
 
 // ─── Appearance panel ─────────────────────────────────────────────────────────
 
@@ -195,49 +196,17 @@ export function NotificationsPanel() {
     <div className="p-8 max-w-[700px] space-y-7">
       <PanelHeader title="Notifications" subtitle="Control how and when LocalMail alerts you to new activity" isPending={isPending} />
 
-      <SettingSection label="Desktop notifications" description="Show a system pop-up when new emails arrive in your inbox">
-        <SettingRow label="New mail notifications" description="Receive a desktop alert each time a new message lands">
-          <Switch checked={!!s.notifyNewMail} onCheckedChange={(v) => update({ notifyNewMail: v })} data-testid="switch-notify-new-mail" />
-        </SettingRow>
+      <SettingRow label="New mail notifications" description="Alert me on my devices when new email arrives in the inbox. Turn this off to silence all of them.">
+        <Switch checked={!!s.notifyNewMail} onCheckedChange={(v) => update({ notifyNewMail: v })} data-testid="switch-notify-new-mail" />
+      </SettingRow>
 
-        {"Notification" in window && (
-          <div className={`flex items-center justify-between gap-4 p-4 rounded-xl border mt-2 ${
-            Notification.permission === "granted" ? "bg-green-50 border-green-200" :
-            Notification.permission === "denied"  ? "bg-red-50 border-red-200" :
-            "bg-amber-50 border-amber-200"
-          }`}>
-            <div className="flex items-center gap-3">
-              <div className={`w-9 h-9 rounded-full flex items-center justify-center ${
-                Notification.permission === "granted" ? "bg-green-100" : "bg-[#fce8e6]"
-              }`}>
-                {Notification.permission === "granted"
-                  ? <Bell className="h-4 w-4 text-green-700" />
-                  : <BellOff className="h-4 w-4 text-[#c5221f]" />}
-              </div>
-              <div>
-                <p className="text-sm font-medium text-[#202124]">
-                  Browser permission:{" "}
-                  <span className={Notification.permission === "granted" ? "text-green-700" : Notification.permission === "denied" ? "text-[#c5221f]" : "text-amber-700"}>
-                    {Notification.permission === "granted" ? "Allowed" : Notification.permission === "denied" ? "Blocked" : "Not yet asked"}
-                  </span>
-                </p>
-                <p className="text-xs text-[#5f6368] mt-0.5">
-                  {Notification.permission === "denied"
-                    ? "Open your browser's site settings to unblock notifications."
-                    : Notification.permission === "granted"
-                    ? "Notifications are ready — they fire when new emails arrive."
-                    : "Click Enable to grant permission for desktop alerts."}
-                </p>
-              </div>
-            </div>
-            {Notification.permission === "default" && (
-              <Button size="sm" onClick={() => Notification.requestPermission()} data-testid="button-request-notification-permission">
-                Enable
-              </Button>
-            )}
-          </div>
-        )}
-      </SettingSection>
+      <Separator />
+
+      <DeviceNotifications enabled={!!s.notifyNewMail} />
+
+      <Separator />
+
+      <InstallApp />
     </div>
   );
 }

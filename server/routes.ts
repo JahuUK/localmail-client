@@ -7,6 +7,7 @@ import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, 
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
 import { deliverEmail, findSendingAccount, isBeingSent, startOutbox, whyAccountCannotSend } from "./outbox.js";
 import { addLog, userLogs, type LogEntry } from "./logger.js";
+import { addDevice, getDevices, getPushPublicKey, pushNewMail, pushSubscriptionSchema, pushTo, removeAllDevices, removeDevice } from "./push.js";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
 import multer from "multer";
@@ -211,6 +212,9 @@ async function fetchAndImport(
   }
 
   const allAccounts = await storage.getAccounts();
+  // The first check of a new account brings in old mail, which is not news.
+  const isFirstCheck = !account.lastFetched;
+  const newInInbox: string[] = [];
   let imported = 0;
   let duplicates = 0;
   for (const result of results) {
@@ -248,6 +252,7 @@ async function fetchAndImport(
       addLog(userId, "info", source, `Saved ${result.rawAttachments.length} attachment(s) for "${created.subject}"`);
     }
     if (created.folder === "inbox") {
+      if (created.isUnread && !isFirstCheck) newInInbox.push(created.id);
       maybeSendVacationReply(userId, storage, created, account).catch(() => {});
     }
     imported++;
@@ -255,6 +260,7 @@ async function fetchAndImport(
     await new Promise(resolve => setImmediate(resolve));
   }
   await storage.updateAccount(account.id, { lastFetched: new Date().toISOString() });
+  void pushNewMail(userId, storage, newInInbox);
   const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
   return { imported, skipMsg, interrupted };
 }
@@ -658,6 +664,7 @@ export async function registerRoutes(
     if (!success) return res.status(404).json({ message: "User not found" });
     // Logins now survive restarts, so a reset has to sign out the old ones itself.
     sessionStore.destroyForUser(String(req.params.id), req.sessionID);
+    removeAllDevices(String(req.params.id));
     addLog(req.session.userId!, "warn", "Admin", `Password reset for user "${target?.username || req.params.id}"`);
     res.json({ message: "Password reset successfully" });
   });
@@ -670,6 +677,7 @@ export async function registerRoutes(
     const success = await globalStorage.deleteUser(req.params.id);
     if (!success) return res.status(404).json({ message: "User not found" });
     sessionStore.destroyForUser(String(req.params.id));
+    removeAllDevices(String(req.params.id));
     addLog(req.session.userId!, "warn", "Admin", `User account "${target?.username || req.params.id}" deleted`);
     res.json({ message: "User deleted" });
   });
@@ -1191,6 +1199,40 @@ export async function registerRoutes(
 
   app.put("/api/settings", requireAuth, handleSettingsUpdate);
   app.patch("/api/settings", requireAuth, handleSettingsUpdate);
+
+  // ─── Phone and browser notifications ───────────────────────────────────────
+
+  app.get("/api/push/public-key", requireAuth, (_req, res) => {
+    res.json({ publicKey: getPushPublicKey() });
+  });
+
+  app.post("/api/push/devices", requireAuth, (req, res) => {
+    const parsed = pushSubscriptionSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "This browser's notification service is not supported" });
+    addDevice(req.session.userId!, parsed.data);
+    res.json({ message: "Notifications are on for this device" });
+  });
+
+  app.delete("/api/push/devices", requireAuth, (req, res) => {
+    if (typeof req.body?.endpoint !== "string") return res.status(400).json({ message: "No device given" });
+    removeDevice(req.session.userId!, req.body.endpoint);
+    res.json({ message: "Notifications are off for this device" });
+  });
+
+  app.post("/api/push/test", requireAuth, async (req, res) => {
+    const userId = req.session.userId!;
+    const device = getDevices(userId).find(d => d.endpoint === req.body?.endpoint);
+    if (!device) return res.status(404).json({ message: "Notifications are not on for this device" });
+    const sent = await pushTo(userId, [device], { type: "test" });
+    if (sent === 0) return res.status(502).json({ message: "The notification could not be sent. Settings > Logs has the reason." });
+    res.json({ message: "Sent" });
+  });
+
+  // The service worker asks for these details after a push message, which holds only ids.
+  app.get("/api/push/emails", requireAuth, (req, res) => {
+    const ids = String(req.query.ids || "").split(",").slice(0, 100);
+    res.json(getUserStorage(req).getNotificationDetails(ids));
+  });
 
   app.get("/api/contacts", requireAuth, (req, res) => {
     const storage = getUserStorage(req);

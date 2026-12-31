@@ -538,6 +538,21 @@ export class UserStorage {
     };
   }
 
+  /** What a notification shows about these emails. Leaves out any that no longer exist. */
+  getNotificationDetails(ids: string[]) {
+    return ids.flatMap(id => {
+      const e = this.emailIndex.get(id);
+      if (!e) return [];
+      return [{
+        id,
+        from: e.sender.name || e.sender.email,
+        subject: e.subject,
+        account: e.accountEmail,
+        isWaiting: e.isUnread && e.folder === "inbox",
+      }];
+    });
+  }
+
   async getEmailsByLabel(labelId: string, opts?: { page?: number; limit?: number }): Promise<{ emails: Email[]; total: number }> {
     let entries = Array.from(this.emailIndex.values())
       .filter(e => e.labels?.includes(labelId) && e.folder !== "trash" && e.folder !== "spam");
