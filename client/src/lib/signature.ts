@@ -11,8 +11,7 @@ const FORWARD_CLASS = "localmail_forward";
 export type AppliedSignature = { source: string; rendered: string };
 
 export function isBlankSignature(html: string): boolean {
-  if (/<(img|hr|svg)\b/i.test(html)) return false;
-  return html.replace(/<[^>]*>/g, "").replace(/&nbsp;|\s/g, "") === "";
+  return !/<(img|hr|svg)\b/i.test(html) && /^(?:\s|&nbsp;|<[^>]*>)*$/.test(html);
 }
 
 /** An account with no signature of its own uses the default; an empty one of its own means none. */

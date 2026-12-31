@@ -4220,7 +4220,7 @@ function ComposePanel({ open, onClose, signature: defaultSignature, sendCancella
     if (kept) toast(SIGNATURE_KEPT_TOAST);
   }, [open, accountReady, signature]);
 
-  const textOf = (html: string) => html.replace(/<[^>]*>/g, "").trim();
+  const textOf = (html: string) => (new DOMParser().parseFromString(html, "text/html").body.textContent || "").trim();
   const bodyText = textOf(body);
   const hasContent = to || subject || (bodyText !== "" && bodyText !== textOf(appliedSignatureRef.current?.rendered || ""));
 
