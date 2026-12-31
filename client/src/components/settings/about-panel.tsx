@@ -26,7 +26,7 @@ function ChangeList({ items }: { items: string[] }) {
 }
 
 export function AboutPanel() {
-  const [openVersions, setOpenVersions] = useState<Set<string>>(new Set(["v0.9"]));
+  const [openVersions, setOpenVersions] = useState<Set<string>>(new Set(["v0.9.0"]));
 
   const toggleVersion = (v: string) => {
     setOpenVersions(prev => {
@@ -39,7 +39,7 @@ export function AboutPanel() {
 
   const versions: Version[] = [
     {
-      version: "v0.9",
+      version: "v0.9.0",
       label: "Latest",
       date: "December 2026",
       summary: "The biggest update so far: a phone app with notifications, snooze and reminders, undo send, better search, and mail collection and sending you can rely on",
