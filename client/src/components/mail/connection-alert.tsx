@@ -48,7 +48,7 @@ export function ConnectionAlert() {
           <div className="text-xs text-[#3c4043] mt-0.5">
             {isSignedOut
               ? "Copy anything you were writing, then sign in again."
-              : "The mail on screen may be out of date. Trying again every few seconds. If this stays, reload the page, and check that LocalMail is running."}
+              : "The mail on screen may be out of date. Trying again every few seconds. If this stays, check that this device is on the right VPN or Tailscale, and that LocalMail is running."}
           </div>
         </div>
         <button onClick={act} className="mt-2 md:mt-0 h-9 md:h-7 px-3 rounded-full text-xs font-medium border border-[#c5221f] text-[#c5221f] hover:bg-[#c5221f]/10" data-testid="button-connection">
