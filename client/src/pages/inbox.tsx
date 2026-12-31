@@ -26,6 +26,7 @@ import {
 import { wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { ComposePanel } from "@/components/mail/compose-panel";
+import { PullToRefresh } from "@/components/mail/pull-to-refresh";
 import { EmailList } from "@/components/mail/email-list";
 import { EmailView } from "@/components/mail/email-view";
 import { CreateLabelButton } from "@/components/mail/label-controls";
@@ -96,7 +97,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [filterUnread, setFilterUnread] = useState(false);
   const [filterStarred, setFilterStarred] = useState(false);
   const [filterDateRange, setFilterDateRange] = useState("");
-  const [filterSearchBody, setFilterSearchBody] = useState(false);
   const [filterFrom, setFilterFrom] = useState("");
   const debouncedFrom = useDebounced(filterFrom, 250);
 
@@ -108,8 +108,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   });
   const settings = settingsQuery.data;
 
-  const activeFiltersCount = [filterHasAttachment, filterUnread, filterStarred, !!filterDateRange, filterSearchBody, filterScope === "all", !!filterFrom].filter(Boolean).length;
-  const isFiltering = !!(debouncedSearch || filterHasAttachment || filterUnread || filterStarred || filterDateRange || filterSearchBody || debouncedFrom);
+  const activeFiltersCount = [filterHasAttachment, filterUnread, filterStarred, !!filterDateRange, filterScope === "all", !!filterFrom].filter(Boolean).length;
+  const isFiltering = !!(debouncedSearch || filterHasAttachment || filterUnread || filterStarred || filterDateRange || debouncedFrom);
 
   const perPage = settings?.emailsPerPage || 20;
   const conversationView = settings?.conversationView !== false && activeFolder !== "drafts";
@@ -122,14 +122,13 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     else p.set("folder", activeFolder);
 
     if (isFiltering) {
-      const combinedSearch = [debouncedFrom ? `from:${debouncedFrom}` : "", debouncedSearch].filter(Boolean).join(" ");
+      const combinedSearch = [debouncedFrom.trim() ? `from:"${debouncedFrom.replace(/"/g, "")}"` : "", debouncedSearch].filter(Boolean).join(" ");
       if (combinedSearch) p.set("search", combinedSearch);
       if (filterScope === "all") p.set("scope", "all");
       if (filterHasAttachment) p.set("hasAttachment", "1");
       if (filterUnread) p.set("unread", "1");
       if (filterStarred) p.set("starred", "1");
       if (filterDateRange) p.set("dateRange", filterDateRange);
-      if (filterSearchBody) p.set("searchBody", "1");
     } else {
       // Server-side pagination — only applies when not filtering (search handles its own results)
       p.set("page", String(currentPage));
@@ -762,7 +761,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     setFilterUnread(false);
     setFilterStarred(false);
     setFilterDateRange("");
-    setFilterSearchBody(false);
     setFilterFrom("");
   };
 
@@ -842,6 +840,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   useBackToClose(isDetailOpen, closeDetail);
   useBackToClose(mobileSidebarOpen, () => setMobileSidebarOpen(false));
   useBackToClose(settingsOpen, () => setSettingsOpen(false));
+  useBackToClose(!!confirmDeleteIds, () => setConfirmDeleteIds(null));
 
   const getLabelById = (id: string) => labels.find(l => l.id === id);
 
@@ -1254,7 +1253,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         { label: "Has attachment", value: filterHasAttachment, setter: setFilterHasAttachment, testId: "filter-has-attachment" },
                         { label: "Unread only", value: filterUnread, setter: setFilterUnread, testId: "filter-unread" },
                         { label: "Starred only", value: filterStarred, setter: setFilterStarred, testId: "filter-starred" },
-                        { label: "Search in email body", value: filterSearchBody, setter: setFilterSearchBody, testId: "filter-search-body" },
                       ].map(({ label, value, setter, testId }) => (
                         <label key={testId} className="flex items-center gap-2.5 cursor-pointer group">
                           <input
@@ -1274,7 +1272,10 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                       <div className="text-[11px] font-medium text-[#5f6368] uppercase tracking-wide mb-1.5">Search operators</div>
                       <div className="text-[11px] text-[#80868b] space-y-0.5">
                         <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">from:alice</span> — filter by sender</div>
+                        <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">to:bob</span> — sent or copied to</div>
                         <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">subject:invoice</span> — match subject</div>
+                        <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">filename:pdf</span> — attachment name</div>
+                        <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">"exact words"</span> — words together</div>
                         <div><span className="font-mono bg-[#f1f3f4] px-1 rounded">has:attachment</span> — has files</div>
                       </div>
                     </div>
@@ -1283,7 +1284,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     {activeFiltersCount > 0 && (
                       <button
                         className="mt-3 w-full text-center text-[12px] text-[#c5221f] hover:text-[#a50e0e] font-medium"
-                        onClick={() => { setFilterScope("current"); setFilterHasAttachment(false); setFilterUnread(false); setFilterStarred(false); setFilterDateRange(""); setFilterSearchBody(false); setFilterFrom(""); }}
+                        onClick={() => { setFilterScope("current"); setFilterHasAttachment(false); setFilterUnread(false); setFilterStarred(false); setFilterDateRange(""); setFilterFrom(""); }}
                         data-testid="filter-clear-all"
                       >
                         Clear all filters
@@ -1492,6 +1493,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                   {searchQuery && <span> for &ldquo;<span className="font-medium text-[#202124]">{searchQuery}</span>&rdquo;</span>}
                   {filterScope === "current" && <span className="ml-1 text-[#80868b]">· {activeLabel ? "Current label" : activeAccount ? "Current account" : activeFolder.charAt(0).toUpperCase() + activeFolder.slice(1)}</span>}
                   {filterScope === "all" && <span className="ml-1 text-[#80868b]">· All mail</span>}
+                  {filterScope === "current" && (activeLabel || activeAccount || activeFolder !== "all") && (
+                    <button className="ml-2 font-medium text-[#0b57d0] hover:underline" onClick={() => setFilterScope("all")} data-testid="button-search-all-mail">
+                      Search all mail
+                    </button>
+                  )}
                 </span>
               </div>
             )}
@@ -1501,6 +1507,12 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                 <span>Spam is automatically emptied after <strong>{settings?.spamRetentionDays || 30} days</strong>. Messages in here will not appear in search results.</span>
               </div>
             )}
+            {checkingMail && (
+              <div className="flex items-center gap-2 px-4 py-1.5 bg-[#f6f8fc] border-b border-[#e0e0e0] text-[12px] text-[#5f6368]" role="status" data-testid="checking-mail">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />Checking for new mail...
+              </div>
+            )}
+            <PullToRefresh onRefresh={() => { queryClient.invalidateQueries(); checkForNewMail(); }}>
             <EmailList
               threads={threads}
               isLoading={emailsQuery.isLoading}
@@ -1530,6 +1542,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               onSelectThread={handleSelectThread}
               searchQuery={searchQuery}
             />
+            </PullToRefresh>
           </div>
         ) : threadEmails ? (
           <ThreadView
