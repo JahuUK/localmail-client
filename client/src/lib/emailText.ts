@@ -39,8 +39,8 @@ export function adaptCss(css: string, resolve: (url: string) => string): string 
   return css
     // Outlook wraps its styles in an HTML comment. The sanitiser drops all of an email's
     // styles if anything in them looks like a tag, so leave no "<" at all.
-    .replace(/<(?:!--)?/g, "")
-    .replace(/--!?>/g, "")
+    .replace(/</g, "")
+    .replace(/!--|--!?>/g, "")
     .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*))\s*\)/gi, (_all, a, b, c) =>
       `url("${resolve(a ?? b ?? c ?? "").replace(/["\\]/g, encodeURIComponent)}")`)
     // Mail is shown on white, also when the device is in dark mode
