@@ -1539,17 +1539,18 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         : <MoreVertical className="h-[18px] w-[18px] text-[#5f6368]" />}
                     </Button>
                     {toolbarMenuOpen && (
-                      <div className="absolute top-full left-0 mt-1 bg-white border border-[#dadce0] rounded-lg shadow-lg py-1 w-72 z-20 max-md:-translate-x-10" data-testid="toolbar-more-menu">
+                      <div className="absolute top-full left-0 mt-1 z-20 max-md:-translate-x-10" data-testid="toolbar-more-menu">
                         <CheckMailMenu
                           accounts={accountsQuery.data || []}
                           checkingIds={checkingIds}
                           colorOf={email => labels.find(l => l.name === email)?.color || "#1a73e8"}
                           onCheck={checkForNewMail}
-                        />
-                        <button onClick={() => bulkReadMutation.mutate({ ids: emails.filter(e => e.isUnread).map(e => e.id), isUnread: false })} disabled={!emails.some(e => e.isUnread)} className="w-full text-left px-4 py-2 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-mark-page-read">
-                          <MailOpen className="w-4 h-4 text-[#5f6368]" />
-                          Mark this page as read
-                        </button>
+                        >
+                          <button onClick={() => bulkReadMutation.mutate({ ids: emails.filter(e => e.isUnread).map(e => e.id), isUnread: false })} disabled={!emails.some(e => e.isUnread)} className="w-full text-left px-4 h-11 md:h-9 text-sm text-[#3c4043] hover:bg-[#f1f3f4] flex items-center gap-3 disabled:opacity-50" data-testid="menu-mark-page-read">
+                            <MailOpen className="w-4 h-4 text-[#5f6368]" />
+                            Mark this page as read
+                          </button>
+                        </CheckMailMenu>
                       </div>
                     )}
                   </div>
