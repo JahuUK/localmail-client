@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { isBlockedSender } from "@/components/settings/blocked-senders";
+import { ListSearch, SEARCH_FROM } from "@/components/settings/review-list";
 import { ConfirmRemove, SettingsPage } from "@/components/settings/shared";
 
 export function RulesSettings() {
@@ -16,7 +18,11 @@ export function RulesSettings() {
   const rulesQuery = useQuery<EmailRule[]>({ queryKey: ["/api/rules"] });
   const labelsQuery = useQuery<EmailLabel[]>({ queryKey: ["/api/labels"] });
   const foldersQuery = useQuery<CustomFolder[]>({ queryKey: ["/api/custom-folders"] });
-  const rules = rulesQuery.data || [];
+  const blockedCount = (rulesQuery.data || []).filter(isBlockedSender).length;
+  const rules = (rulesQuery.data || []).filter(r => !isBlockedSender(r));
+  const [search, setSearch] = useState("");
+  const query = rules.length < SEARCH_FROM ? "" : search.trim().toLowerCase();
+  const shownRules = rules.filter(r => [r.name, ...r.conditions.map(c => c.value)].some(t => t.toLowerCase().includes(query)));
   const labels = labelsQuery.data || [];
   const customFolders = foldersQuery.data || [];
 
@@ -115,7 +121,7 @@ export function RulesSettings() {
       subtitle="Sort incoming emails automatically by sender, subject or recipient. Rules run when new mail is collected."
       action={!showForm && (
         <>
-          <Button onClick={() => runAllMutation.mutate()} disabled={runAllMutation.isPending || rules.length === 0} variant="outline" className="rounded-full px-4 text-sm" data-testid="button-run-rules">
+          <Button onClick={() => runAllMutation.mutate()} disabled={runAllMutation.isPending || !rulesQuery.data?.length} variant="outline" className="rounded-full px-4 text-sm" data-testid="button-run-rules">
             {runAllMutation.isPending ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Running...</> : <><RefreshCw className="w-4 h-4 mr-1" /> Run rules now</>}
           </Button>
           <Button onClick={() => setShowForm(true)} className="rounded-full px-4 text-sm" style={{ backgroundColor: "#0b57d0" }} data-testid="button-create-rule">
@@ -194,8 +200,15 @@ export function RulesSettings() {
         </div>
       )}
 
+      {blockedCount > 0 && (
+        <p className="text-xs text-[#5f6368]" data-testid="text-blocked-elsewhere">
+          {blockedCount === 1 ? "1 blocked sender is" : `${blockedCount} blocked senders are`} listed under Trash &amp; spam instead.
+        </p>
+      )}
+      {rules.length >= SEARCH_FROM && <ListSearch value={search} onChange={setSearch} label={`Search ${rules.length} rules`} testId="input-rule-search" />}
+
       <div className="space-y-2">
-        {rules.map(rule => (
+        {shownRules.map(rule => (
           <div key={rule.id} className="flex items-center justify-between p-3 border border-[#dadce0] rounded-lg bg-white">
             <div className="flex-1 min-w-0 break-words">
               <div className="flex items-center gap-2">
@@ -229,6 +242,7 @@ export function RulesSettings() {
             </div>
           </div>
         ))}
+        {rules.length > 0 && shownRules.length === 0 && <p className="text-sm text-[#5f6368] py-4 text-center">No rules match "{search.trim()}"</p>}
         {rules.length === 0 && !showForm && (
           <p className="text-sm text-[#5f6368] py-4 text-center">No rules yet. Create one to automatically sort your incoming emails.</p>
         )}
