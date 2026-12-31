@@ -6,6 +6,7 @@ import { createHash, createCipheriv, createDecipheriv, randomBytes } from "crypt
 import bcrypt from "bcryptjs";
 import { daysFromNow, settlesFollowUp } from "./followUps";
 import { fold, parseSearchQuery } from "@shared/search";
+import { makeSnippet } from "@shared/snippet";
 import { createMatcher, toSearchText, type SearchText } from "./searchText";
 import { findReplies, groupIntoThreads, parseMessageIds } from "./threads";
 
@@ -413,6 +414,8 @@ export class UserStorage {
           migrated++;
         }
         const email: Email = JSON.parse(content);
+        // Previews stored by older versions can hold a sender's styles instead of the message
+        if (/^\s*96\s/.test(email.snippet || "")) email.snippet = makeSnippet(email.body || "");
         this.emailIndex.set(email.id, toIndexEntry(email));
         if (email.messageId) this.messageIdMap.set(email.messageId, email.id);
       } catch {}

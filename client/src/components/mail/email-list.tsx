@@ -28,6 +28,8 @@ function HighlightText({ text, terms }: { text: string; terms: string[] }) {
 export function EmailList({
   threads,
   isLoading,
+  hasFailed,
+  onRetry,
   labels,
   onSelect,
   onStar,
@@ -55,6 +57,9 @@ export function EmailList({
   /** Conversations, or single messages when conversation view is off */
   threads: Email[][];
   isLoading: boolean;
+  /** The emails could not be loaded, which must not look like an empty folder. */
+  hasFailed: boolean;
+  onRetry: () => void;
   labels: EmailLabel[];
   onSelect: (email: Email) => void;
   onStar: (thread: Email[]) => void;
@@ -148,6 +153,16 @@ export function EmailList({
 
   if (isLoading) {
     return <div className="flex-1 flex items-center justify-center text-sm text-[#5f6368]">Loading...</div>;
+  }
+
+  if (hasFailed) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center text-[#5f6368] px-6 text-center" data-testid="list-failed">
+        <AlertCircle className="h-12 w-12 mb-4 opacity-40" />
+        <p className="text-lg">Couldn't load these emails</p>
+        <button onClick={onRetry} className="mt-3 h-9 px-4 rounded-full text-sm font-medium text-[#0b57d0] border border-[#dadce0] hover:bg-[#f1f3f4]" data-testid="button-list-retry">Try again</button>
+      </div>
+    );
   }
 
   if (threads.length === 0) {

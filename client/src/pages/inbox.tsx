@@ -26,6 +26,7 @@ import {
 import { wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
+import { ConnectionAlert } from "@/components/mail/connection-alert";
 import { CollectionAlert } from "@/components/mail/collection-alert";
 import { ComposePanel } from "@/components/mail/compose-panel";
 import { PullToRefresh } from "@/components/mail/pull-to-refresh";
@@ -38,6 +39,7 @@ import { SnoozeDialog, snoozable } from "@/components/mail/snooze";
 import { formatSnoozeTime } from "@/lib/snooze";
 import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread, arrivalTime } from "@/lib/mail";
 import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
+import { getConnection } from "@/lib/connection";
 import { explainProblem, useCollectionProblems } from "@/lib/collection";
 
 /** How many of the newest inbox messages are watched for new-mail notifications */
@@ -567,6 +569,11 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       }
     }));
     setCheckingMail(false);
+    if (getConnection() !== "ok") {
+      // Not the accounts' fault, and the logs can't be opened either
+      toast({ title: "Could not check for mail", description: "LocalMail did not answer.", variant: "destructive" });
+      return;
+    }
     queryClient.invalidateQueries();
     toast({
       title: found > 0 ? `${found} new message${found === 1 ? "" : "s"}` : failed.length < list.length ? "No new mail" : "Could not check for mail",
@@ -1230,6 +1237,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col h-full pb-14 md:pb-0 md:mr-2 md:my-2 md:rounded-2xl bg-white overflow-hidden shadow-sm">
+        <ConnectionAlert />
         <CollectionAlert
           problems={collectionProblems}
           clockFormat={settings?.clockFormat}
@@ -1565,7 +1573,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               <div className="flex-1" />
               <div className={`${selectedEmailIds.size > 0 ? "hidden md:flex" : "flex"} items-center gap-0.5 text-xs text-[#5f6368] whitespace-nowrap`}>
                 <span data-testid="text-pagination-info">
-                  {serverTotal === 0 ? "0" : `${(currentPage - 1) * perPage + 1}–${Math.min(currentPage * perPage, serverTotal)}`} of {serverTotal}
+                  {emailsQuery.isError && !emailsQuery.data ? "–" : serverTotal === 0 ? "0 of 0" : `${(currentPage - 1) * perPage + 1}–${Math.min(currentPage * perPage, serverTotal)} of ${serverTotal}`}
                 </span>
                 <button
                   onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
@@ -1628,6 +1636,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             <EmailList
               threads={threads}
               isLoading={emailsQuery.isLoading}
+              hasFailed={emailsQuery.isError && !emailsQuery.data}
+              onRetry={() => emailsQuery.refetch()}
               labels={labels}
               onSelect={handleSelectEmail}
               onStar={(thread) => {
