@@ -322,10 +322,10 @@ export function ComposingPanel() {
 
       <Separator />
 
-      <SettingSection label="Send cancellation window" description="Brief delay before an email is actually sent — lets you undo if needed">
+      <SettingSection label="Undo send" description="How long you can take an email back after you press Send. It goes out once this time is up, even if you close LocalMail.">
         <div className="flex gap-3 flex-wrap">
           {([0, 5, 10, 30] as const).map(secs => (
-            <button key={secs} onClick={() => update({ sendCancellation: secs })} className={PILL((s.sendCancellation ?? 5) === secs)} data-testid={`button-send-cancel-${secs}`}>
+            <button key={secs} onClick={() => update({ undoSendSeconds: secs })} className={PILL((s.undoSendSeconds ?? 10) === secs)} data-testid={`button-send-cancel-${secs}`}>
               {secs === 0 ? "Off" : `${secs}s`}
             </button>
           ))}

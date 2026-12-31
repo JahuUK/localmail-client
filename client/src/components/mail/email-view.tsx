@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { reportSendResult } from "@/lib/sendEmail";
+import { reportSendResult, undoSend } from "@/lib/sendEmail";
 import DOMPurify from "dompurify";
 import {
   Trash2, Archive, Star, Clock, Reply, ReplyAll, Forward, Printer, MoreVertical, X, RefreshCw, Mail,
@@ -42,7 +42,6 @@ export function EmailView({
   onForwardAsAttachment,
   clockFormat,
   signature,
-  sendCancellation,
   defaultSendAccountId,
   replyStyle,
   onPopOutCompose,
@@ -69,7 +68,6 @@ export function EmailView({
   onForwardAsAttachment: () => void;
   clockFormat: "12h" | "24h";
   signature: string;
-  sendCancellation: number;
   defaultSendAccountId: string;
   replyStyle: "popout" | "inline";
   onPopOutCompose: (defaults: ComposeDefaults) => void;
@@ -155,6 +153,7 @@ export function EmailView({
   });
 
   const fullEmail = fullEmailQuery.data || email;
+  const canUndoSend = fullEmail.sendStatus === "sending" && !!fullEmail.nextSendAt && !fullEmail.sendError;
   const bodyHtmlContent = fullEmail.bodyHtml || (/<[a-z][\s\S]*>/i.test(fullEmail.body) ? fullEmail.body : "");
   const hasHtml = !!bodyHtmlContent;
 
@@ -540,10 +539,23 @@ export function EmailView({
             <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-lg bg-[#fef7e0] border border-[#f5d565] text-sm text-[#b06000]" data-testid="banner-sending">
               <div className="w-3 h-3 border-2 border-[#b06000] border-t-transparent rounded-full animate-spin flex-shrink-0" />
               <span className="flex-1">
-                {fullEmail.nextSendAt
+                {canUndoSend
+                  ? "This email is about to be sent."
+                  : fullEmail.nextSendAt
                   ? `Not sent yet: ${fullEmail.sendError}. Trying again at ${new Date(fullEmail.nextSendAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.`
                   : "Sending this email..."}
               </span>
+              {canUndoSend && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-xs h-7 border-[#b06000] text-[#b06000] hover:bg-[#b06000] hover:text-white"
+                  onClick={() => undoSend(email.id)}
+                  data-testid="button-undo-sending"
+                >
+                  Undo
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -558,7 +570,7 @@ export function EmailView({
                 }}
                 data-testid="button-retry-sending"
               >
-                Retry
+                {canUndoSend ? "Send now" : "Retry"}
               </Button>
             </div>
           )}
@@ -691,7 +703,6 @@ export function EmailView({
               smtpAccounts={smtpAccounts}
               defaultSendAccountId={defaultSendAccountId}
               signature={signature}
-              sendCancellation={sendCancellation}
               onClose={handleInlineClose}
               onPopOut={handlePopOut}
             />

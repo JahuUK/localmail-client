@@ -15,12 +15,11 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { adoptSignature, applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
 import { formatFileSize } from "@/components/mail/attachments";
 import { ChipInput } from "@/components/mail/chip-input";
-import { type ComposeDefaults, type ComposeAttachment, SIGNATURE_KEPT_TOAST } from "@/lib/mail";
+import { type ComposeDefaults, type ComposeAttachment, SIGNATURE_KEPT_TOAST, whyFileDoesNotFit } from "@/lib/mail";
 
-export function ComposePanel({ open, onClose, signature: defaultSignature, sendCancellation, defaultSendAccountId, defaults }: {
+export function ComposePanel({ open, onClose, signature: defaultSignature, defaultSendAccountId, defaults }: {
   open: boolean; onClose: () => void;
   signature: string;
-  sendCancellation: number;
   defaultSendAccountId: string;
   defaults?: ComposeDefaults | null;
 }) {
@@ -35,6 +34,17 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
   const [initialized, setInitialized] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
+  // Holds the same list, for work that is still running after the list has changed
+  const attachmentsRef = useRef<ComposeAttachment[]>([]);
+  const changeAttachments = (change: (current: ComposeAttachment[]) => ComposeAttachment[]) => {
+    attachmentsRef.current = change(attachmentsRef.current);
+    setAttachments(attachmentsRef.current);
+  };
+  // The files that the saved draft has, with their ids there
+  const savedFilesRef = useRef(new Map<ComposeAttachment, string>());
+  // Files the browser is still reading, which are not in the list yet
+  const readingRef = useRef<Promise<unknown>>(Promise.resolve());
+  const stopSavingRef = useRef(false);
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [inReplyTo, setInReplyTo] = useState<string | undefined>();
   const [references, setReferences] = useState<string | undefined>();
@@ -73,15 +83,30 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
     }, 150);
   };
 
+  const addAttachment = (file: ComposeAttachment) => {
+    const problem = whyFileDoesNotFit(file, attachmentsRef.current);
+    if (problem) {
+      toast(problem);
+      return;
+    }
+    userHasEditedRef.current = true;
+    changeAttachments(prev => [...prev, file]);
+  };
+
   const processFiles = (files: FileList | File[]) => {
-    Array.from(files).forEach(file => {
+    const reads = Array.from(files).map(file => new Promise<void>(resolve => {
       const reader = new FileReader();
-      reader.onload = (ev) => {
-        const dataUrl = ev.target?.result as string;
-        setAttachments(prev => [...prev, { name: file.name, size: file.size, type: file.type, dataUrl }]);
+      reader.onload = () => {
+        addAttachment({ name: file.name, size: file.size, type: file.type, dataUrl: reader.result as string });
+        resolve();
+      };
+      reader.onerror = () => {
+        toast({ title: "File not attached", description: `"${file.name}" could not be read.`, variant: "destructive" });
+        resolve();
       };
       reader.readAsDataURL(file);
-    });
+    }));
+    readingRef.current = Promise.all([readingRef.current, ...reads]);
   };
 
   const appliedSignatureRef = useRef<AppliedSignature | null>(null);
@@ -97,7 +122,11 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
         setDraftId(defaults.draftId);
         draftIdRef.current = defaults.draftId;
         if (!defaults.body) setBody("");
-        if (defaults.attachments) setAttachments(defaults.attachments);
+      }
+      if (defaults.attachments) {
+        const opened = defaults.attachments;
+        changeAttachments(() => opened);
+        for (const file of opened) if (file.savedId) savedFilesRef.current.set(file, file.savedId);
       }
       if (defaults.body) {
         const quoteIdx = defaults.body.indexOf('<div class="gmail_quote">');
@@ -145,9 +174,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      if (detail) {
-        setAttachments(prev => [...prev, detail]);
-      }
+      if (detail) addAttachment(detail);
     };
     window.addEventListener("add-attachment", handler);
     return () => window.removeEventListener("add-attachment", handler);
@@ -203,13 +230,32 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
 
   const textOf = (html: string) => (new DOMParser().parseFromString(html, "text/html").body.textContent || "").trim();
   const bodyText = textOf(body);
-  const hasContent = to || subject || (bodyText !== "" && bodyText !== textOf(appliedSignatureRef.current?.rendered || ""));
+  const hasContent = to || attachments.length > 0 || subject || (bodyText !== "" && bodyText !== textOf(appliedSignatureRef.current?.rendered || ""));
+
+  /** Brings the saved draft's files in line with the list. A file is only uploaded once. */
+  const saveFiles = async (id: string) => {
+    const saved = savedFilesRef.current;
+    for (const [file, fileId] of Array.from(saved)) {
+      if (stopSavingRef.current) return;
+      if (attachmentsRef.current.includes(file)) continue;
+      await apiRequest("DELETE", `/api/drafts/${id}/attachments/${fileId}`);
+      saved.delete(file);
+    }
+    for (const file of attachmentsRef.current) {
+      if (stopSavingRef.current) return;
+      if (saved.has(file)) continue;
+      const res = await apiRequest("POST", `/api/drafts/${id}/attachments`, file);
+      saved.set(file, (await res.json()).id);
+    }
+  };
 
   /** Saves the message as a draft. Answers false if it could not be saved. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
-    if (!hasContent) return true;
+    // An emptied message still has to lose the files that its draft holds
+    if (!hasContent && attachmentsRef.current.length === 0 && savedFilesRef.current.size === 0) return true;
     // Let a save that is already running finish, so this one isn't skipped
     while (savingRef.current) await savingRef.current;
+    if (stopSavingRef.current) return true;
     const draftData = { to, cc: cc || undefined, bcc: bcc || undefined, subject, body, accountId: selectedAccountId || undefined, inReplyTo, references };
     const save = async () => {
       try {
@@ -222,6 +268,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
           setDraftId(saved.id);
           draftIdRef.current = saved.id;
         }
+        await saveFiles(draftIdRef.current!);
         return true;
       } catch {
         return false;
@@ -235,20 +282,22 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
   }, [to, cc, bcc, subject, body, selectedAccountId, inReplyTo, references, hasContent, queryClient]);
 
   useEffect(() => {
-    if (!open || !hasContent || !userHasEditedRef.current) return;
+    if (!open || (!hasContent && savedFilesRef.current.size === 0) || !userHasEditedRef.current) return;
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = setTimeout(() => {
       saveDraft();
     }, 2000);
     return () => { if (draftTimerRef.current) clearTimeout(draftTimerRef.current); };
-  }, [to, cc, bcc, subject, body, selectedAccountId, open, hasContent, saveDraft]);
+  }, [to, cc, bcc, subject, body, attachments, selectedAccountId, open, hasContent, saveDraft]);
 
-  const deleteDraft = async () => {
+  /** alreadyDeleted: the draft that the server has deleted itself, on sending the message. */
+  const deleteDraft = async (alreadyDeleted?: string | null) => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    stopSavingRef.current = true;
     // A first save still running would otherwise leave a draft behind
     while (savingRef.current) await savingRef.current;
     const id = draftIdRef.current;
-    if (id) {
+    if (id && id !== alreadyDeleted) {
       try {
         await apiRequest("DELETE", `/api/drafts/${id}`);
         refreshDrafts();
@@ -259,7 +308,8 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
   const resetForm = () => {
     setTo(""); setCc(""); setBcc(""); setShowCcBcc(false);
     setSubject(""); setBody("");
-    setAttachments([]); setShowFontMenu(false);
+    changeAttachments(() => []); setShowFontMenu(false);
+    savedFilesRef.current = new Map(); readingRef.current = Promise.resolve(); stopSavingRef.current = false;
     setDraftId(null); draftIdRef.current = null; setExpanded(false);
     setInReplyTo(undefined); setReferences(undefined);
     setContactSuggestions([]); setActiveContactField(null); setContactQuery("");
@@ -447,7 +497,8 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
   };
 
   const removeAttachment = (index: number) => {
-    setAttachments(prev => prev.filter((_, i) => i !== index));
+    userHasEditedRef.current = true;
+    changeAttachments(prev => prev.filter((_, i) => i !== index));
   };
 
   const formatFileSize = (bytes: number) => {
@@ -466,6 +517,8 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     setSending(true);
     try {
+      await readingRef.current;
+      const draftId = draftIdRef.current;
       const saved = await submitEmail({
         accountId: selectedAccountId,
         to,
@@ -476,15 +529,16 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
         inReplyTo,
         references,
         scheduledFor: sendAt?.toISOString(),
-        attachments: attachments.length > 0 ? attachments : undefined,
+        attachments: attachmentsRef.current.length > 0 ? attachmentsRef.current : undefined,
+        draftId: draftId || undefined,
       });
       if (sendAt) {
         const label = sendAt.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
         toast({ title: "Email scheduled", description: `Will send ${label}` });
       } else {
-        reportSendResult(saved.id);
+        reportSendResult(saved.id, saved.undoSeconds);
       }
-      await deleteDraft();
+      await deleteDraft(draftId);
       resetForm();
       onClose();
     } catch (err: any) {
@@ -510,15 +564,14 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
     try {
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
       // A reply that was opened and closed again untouched isn't worth a draft
-      if (hasContent && (userHasEditedRef.current || attachments.length > 0)) {
+      await readingRef.current;
+      const hasFiles = attachmentsRef.current.length > 0;
+      if ((hasContent || hasFiles || savedFilesRef.current.size > 0) && (userHasEditedRef.current || hasFiles)) {
         if (!(await saveDraft())) {
           toast({ title: "Draft could not be saved", description: "Your message is still open. Check your connection and try again.", variant: "destructive" });
           return false;
         }
-        toast({
-          title: "Draft saved",
-          description: attachments.some(a => !a.inDraft) ? "Attachments aren't kept with drafts, so add them again before sending." : undefined,
-        });
+        toast({ title: "Draft saved" });
       }
       resetForm();
       onClose();

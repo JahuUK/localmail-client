@@ -11,7 +11,8 @@ import { addLog } from "./logger.js";
  *
  *   folder "scheduled" + scheduledFor     waits for its time
  *   folder "scheduled" + scheduleHeld     waits for the user to decide
- *   sendStatus "sending" + nextSendAt     waits for the next automatic retry
+ *   sendStatus "sending" + nextSendAt     waits for the next automatic retry, or,
+ *                                         without a sendError, can still be undone
  *   sendStatus "sending"                  being sent right now
  *   sendStatus "sent" / "failed"          finished
  */
@@ -32,6 +33,9 @@ const HELD_RESTORED =
   "This email came from a restored backup, so it may already have been sent. It will not be sent unless you choose to.";
 const INTERRUPTED =
   "LocalMail stopped while sending this email, so it may or may not have been delivered. Check with the recipient before you retry.";
+
+/** Added to the undo window, so that an Undo pressed at the last moment still arrives in time. */
+const UNDO_GRACE_MS = 1000;
 
 const inFlight = new Set<string>();
 
@@ -112,7 +116,7 @@ export async function deliverEmail(storage: UserStorage, emailId: string, source
       } else {
         addLog(userId, "warn", source, `Could not send email to ${to}: ${err.message}. Trying again in ${delay / 60_000} min`);
         await storage.updateEmail(emailId, {
-          sendError: err.message,
+          sendError: err.message || "Unknown error",
           nextSendAt: new Date(Date.now() + delay).toISOString(),
         });
       }
@@ -165,6 +169,34 @@ export async function processOutbox(storage: UserStorage): Promise<void> {
     }
   }
   await Promise.all(attempts);
+}
+
+/** The time to store as nextSendAt on an email that can be undone for this long. */
+export function undoableSendTime(undoSeconds: number): string {
+  return new Date(Date.now() + undoSeconds * 1000 + UNDO_GRACE_MS).toISOString();
+}
+
+/**
+ * Sends a stored email when its undo window ends, unless it was taken back. If
+ * the app stops first, the regular check sends it after the restart.
+ */
+export function sendAfterUndoWindow(storage: UserStorage, nextSendAt: string): void {
+  setTimeout(() => {
+    processOutbox(storage).catch(err => {
+      addLog(storage.getUserId(), "error", "SMTP send", `Could not send a waiting email: ${err.message}`);
+    });
+  }, new Date(nextSendAt).getTime() - Date.now() + 20).unref();
+}
+
+/** Turns an email that has not gone out yet back into a draft. Answers false if it is too late. */
+export async function undoSend(storage: UserStorage, emailId: string): Promise<boolean> {
+  const email = await storage.getEmail(emailId);
+  const canUndo = email?.sendStatus === "sending" && email.nextSendAt && !email.sendError && !inFlight.has(emailId);
+  if (!canUndo) return false;
+  await storage.updateEmail(emailId, {
+    folder: "drafts", sendStatus: undefined, nextSendAt: undefined, sendAttempts: undefined, trashedAt: undefined,
+  });
+  return true;
 }
 
 /** After a restore, nothing in the backup may go out by itself: it may already have been sent. */

@@ -248,7 +248,7 @@ export class UserStorage {
       autoRefresh: true,
       refreshInterval: 30,
       notifyNewMail: true,
-      sendCancellation: 5,
+      undoSendSeconds: 10,
       signature: "",
       trashRetentionDays: 30,
       spamRetentionDays: 30,
@@ -330,7 +330,11 @@ export class UserStorage {
         this.backupConfig = data.backupConfig;
       }
       if (data.settings) {
-        this.settings = { ...this.settings, ...data.settings };
+        // The setting's old name did nothing, and its default of 5 was saved for
+        // everyone. Any other value was somebody's choice, so that one is kept.
+        const { sendCancellation, ...settings } = data.settings as GeneralSettings & { sendCancellation?: number };
+        if (sendCancellation !== undefined && sendCancellation !== 5) this.settings.undoSendSeconds = sendCancellation;
+        this.settings = { ...this.settings, ...settings };
       }
 
       this.loadEmailIndex();
