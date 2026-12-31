@@ -6,6 +6,7 @@ import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnec
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
 import { deliverEmail, findSendingAccount, isBeingSent, startOutbox, whyAccountCannotSend } from "./outbox.js";
+import { findCollectionProblem, nextFailure } from "./collection.js";
 import { addLog, userLogs, type LogEntry } from "./logger.js";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
@@ -131,6 +132,10 @@ function getUserStorage<P>(req: Request<P>): UserStorage {
 
 const autoFetchTimers: Map<string, ReturnType<typeof setInterval>> = new Map();
 
+// When each account's current schedule began, to judge whether a check is overdue.
+const scheduledSince = new Map<string, number>();
+const processStart = Date.now();
+
 function getClientIp(req: Request): string {
   const fwd = req.headers["x-forwarded-for"];
   if (fwd) return (Array.isArray(fwd) ? fwd[0] : fwd).split(",")[0].trim();
@@ -189,11 +194,26 @@ export { addLog, userLogs };
 // Accounts being fetched right now, by `${userId}:${accountId}`, with the start time.
 const runningFetches = new Map<string, number>();
 
-/**
- * Download one account's new mail and file it: owner label, rules, attachments
- * and vacation replies. Scheduled, IMAP IDLE and manual checks all use this.
- */
+/** Checks one account and records whether it worked. Scheduled, IMAP IDLE and manual checks all use this. */
 async function fetchAndImport(
+  userId: string,
+  storage: UserStorage,
+  account: MailAccount,
+  source: string,
+) {
+  try {
+    const result = await downloadAndFile(userId, storage, account, source);
+    await storage.updateAccount(account.id, { lastFetched: new Date().toISOString(), failure: undefined });
+    return result;
+  } catch (err) {
+    const current = await storage.getAccount(account.id);
+    await storage.updateAccount(account.id, { failure: nextFailure(current?.failure, err) });
+    throw err;
+  }
+}
+
+/** Downloads one account's new mail and files it: owner label, rules, attachments and vacation replies. */
+async function downloadAndFile(
   userId: string,
   storage: UserStorage,
   account: MailAccount,
@@ -254,7 +274,6 @@ async function fetchAndImport(
     // Yield to the event loop between emails so HTTP requests aren't starved.
     await new Promise(resolve => setImmediate(resolve));
   }
-  await storage.updateAccount(account.id, { lastFetched: new Date().toISOString() });
   const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
   return { imported, skipMsg, interrupted };
 }
@@ -301,6 +320,7 @@ function startAutoFetch(userId: string, accountId: string, intervalMinutes: numb
   const key = `${userId}:${accountId}`;
   stopAutoFetch(userId, accountId);
 
+  scheduledSince.set(key, Date.now());
   const ms = intervalMinutes * 60 * 1000;
   addLog(userId, "info", "Auto-fetch", `Timer started for account ${accountId} (every ${intervalMinutes} min)`);
   const timer = setInterval(async () => {
@@ -363,22 +383,25 @@ async function initScheduledBackups() {
   }
 }
 
+/** Opens an IMAP IDLE connection, so new mail is fetched at once instead of at the next check. */
+function startIdle(userId: string, account: MailAccount) {
+  if ((account.protocol || "pop3") !== "imap") return;
+  startImapIdleSession(account, userId, (acctId, uid) => {
+    runFetchCycle(uid, acctId, "IDLE fetch").catch(() => {});
+  });
+}
+
 /** Starts mail collection for all of a user's accounts. Returns the stagger for the next user. */
 async function startCollecting(userId: string, staggerMs = 0): Promise<number> {
   const accounts = await globalStorage.getUserStorage(userId).getAccounts();
   for (const account of accounts) {
     if (account.autoFetchEnabled === false) continue;
+    scheduledSince.set(`${userId}:${account.id}`, Date.now());
     // Stagger each account's first fetch by 10 s so all timers don't
     // fire simultaneously and pile CPU work into a single spike.
     setTimeout(() => startAutoFetch(userId, account.id, account.autoFetchInterval || 30), staggerMs);
     staggerMs += 10_000;
-    // Start an IMAP IDLE connection so new mail triggers an instant fetch
-    // rather than waiting for the next polling interval.
-    if ((account.protocol || "pop3") === "imap") {
-      startImapIdleSession(account, userId, (acctId, uid) => {
-        runFetchCycle(uid, acctId, "IDLE fetch").catch(() => {});
-      });
-    }
+    startIdle(userId, account);
   }
   return staggerMs;
 }
@@ -1230,6 +1253,16 @@ export async function registerRoutes(
     res.json(safe);
   });
 
+  /** Accounts whose mail is not arriving, for the warning at the top of the app. */
+  app.get("/api/accounts/problems", requireAuth, async (req, res) => {
+    const userId = req.session.userId!;
+    const accounts = await getUserStorage(req).getAccounts();
+    res.json(accounts.flatMap(account => {
+      const key = `${userId}:${account.id}`;
+      return findCollectionProblem(account, scheduledSince.get(key) ?? processStart, runningFetches.get(key)) ?? [];
+    }));
+  });
+
   app.post("/api/accounts/test-incoming", requireAuth, async (req, res) => {
     const userId = req.session.userId!;
     const { protocol, host, port, username, password, tls } = req.body;
@@ -1321,13 +1354,25 @@ export async function registerRoutes(
   app.patch("/api/accounts/:id", requireAuth, async (req, res) => {
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
-    const account = await storage.updateAccount(req.params.id, req.body);
-    if (!account) return res.status(404).json({ message: "Account not found" });
+    const before = await storage.getAccount(req.params.id);
+    const { failure: _failure, ...updates } = req.body || {};
+    const account = await storage.updateAccount(req.params.id, updates);
+    if (!before || !account) return res.status(404).json({ message: "Account not found" });
     addLog(userId, "info", "Accounts", `Account "${account.name}" (${account.email}) updated`);
+    const reconnect = (["protocol", "host", "port", "tls", "username", "password"] as const)
+      .some(field => before[field] !== account[field]);
+    // An old failure says nothing about the new details.
+    if (reconnect) await storage.updateAccount(account.id, { failure: undefined });
 
     if (req.session.userId) {
       if (account.autoFetchEnabled !== false) {
         startAutoFetch(req.session.userId, account.id, account.autoFetchInterval || 30);
+        if (reconnect) {
+          // Try the new details now, so that a mistake shows up straight away.
+          stopImapIdleSession(account.id, userId);
+          startIdle(userId, account);
+          runFetchCycle(userId, account.id, "Auto-fetch").catch(() => {});
+        }
       } else {
         stopAutoFetch(req.session.userId, account.id);
       }

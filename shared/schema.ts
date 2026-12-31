@@ -77,6 +77,29 @@ export type Email = z.infer<typeof emailSchema> & { hasAttachments?: boolean };
 export const insertEmailSchema = emailSchema.omit({ id: true });
 export type InsertEmail = z.infer<typeof insertEmailSchema>;
 
+/** Why the latest check for mail failed. Removed by the next one that works. */
+export const collectionFailureSchema = z.object({
+  /** When the first of the failed checks was. */
+  since: z.string(),
+  reason: z.string(),
+  /** The server rejected the username or password. */
+  login: z.boolean(),
+});
+export type CollectionFailure = z.infer<typeof collectionFailureSchema>;
+
+/** An account that needs attention because its mail is not arriving. */
+export interface CollectionProblem {
+  accountId: string;
+  email: string;
+  /** missed: no check has finished, and none reported an error. */
+  kind: "login" | "failed" | "missed";
+  reason?: string;
+  since: string;
+  lastFetched: string | null;
+  /** Set when a check started then and is still running. */
+  checkingSince?: string;
+}
+
 export const mailAccountSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -91,7 +114,9 @@ export const mailAccountSchema = z.object({
   smtpHost: z.string().optional(),
   smtpPort: z.number().optional(),
   smtpTls: z.boolean().optional(),
+  /** When a check for mail last worked. */
   lastFetched: z.string().nullable(),
+  failure: collectionFailureSchema.optional(),
   autoFetchEnabled: z.boolean().optional(),
   autoFetchInterval: z.number().optional(),
   // Absent: the default signature from the settings. Empty: no signature.
@@ -101,7 +126,7 @@ export const mailAccountSchema = z.object({
 /** smtpPassword is used when a stored account has one, but the forms do not set it. */
 export type MailAccount = z.infer<typeof mailAccountSchema> & { smtpPassword?: string };
 
-export const insertMailAccountSchema = mailAccountSchema.omit({ id: true, lastFetched: true });
+export const insertMailAccountSchema = mailAccountSchema.omit({ id: true, lastFetched: true, failure: true });
 export type InsertMailAccount = z.infer<typeof insertMailAccountSchema> & { smtpPassword?: string };
 
 export const pop3AccountSchema = mailAccountSchema;
