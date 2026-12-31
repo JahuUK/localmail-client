@@ -20,7 +20,7 @@ const BROWSER_SESSION_IDLE_MS = DAY_MS;
 // wasteful, so only save one when the stored expiry is this far out of date.
 const RENEWAL_SAVE_INTERVAL_MS = 60 * 60 * 1000;
 
-function writePrivateFile(path: string, contents: string): void {
+export function writePrivateFile(path: string, contents: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmpPath = path + ".tmp";
   writeFileSync(tmpPath, contents, { encoding: "utf-8", mode: 0o600 });

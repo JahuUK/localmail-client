@@ -11,6 +11,7 @@ const allowlist = [
   "express-session",
   "multer",
   "nodemailer",
+  "web-push",
   "zod",
 ];
 

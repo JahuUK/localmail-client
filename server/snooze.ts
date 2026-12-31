@@ -1,5 +1,6 @@
 import type { UserStorage } from "./storage.js";
 import { addLog } from "./logger.js";
+import { pushNewMail } from "./push.js";
 
 const CHECK_INTERVAL_MS = 30_000;
 
@@ -7,9 +8,10 @@ const CHECK_INTERVAL_MS = 30_000;
 export async function wakeSnoozed(storage: UserStorage, arrivedIds?: string[]): Promise<void> {
   const userId = storage.getUserId();
   try {
-    for (const subject of await storage.wakeSnoozed(arrivedIds)) {
-      addLog(userId, "info", "Snooze", `"${subject}" is back in the inbox`);
-    }
+    const returned = await storage.wakeSnoozed(arrivedIds);
+    for (const { subject } of returned) addLog(userId, "info", "Snooze", `"${subject}" is back in the inbox`);
+    // Mail brought back by a reply needs no notification of its own: the reply gets one
+    if (!arrivedIds) await pushNewMail(userId, storage, returned.map(e => e.id));
   } catch (err: any) {
     addLog(userId, "error", "Snooze", `Could not bring back snoozed email: ${err.message}`);
   }

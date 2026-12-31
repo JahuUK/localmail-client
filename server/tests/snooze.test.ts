@@ -32,7 +32,7 @@ test("a snoozed email leaves the inbox and comes back on top, unread", async t =
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3 * HOUR });
   // From disk, as after a restart that spanned the due time
   const reopened = new UserStorage(storage.getUserId());
-  assert.deepEqual(await reopened.wakeSnoozed(), ["Mail 1"]);
+  assert.deepEqual((await reopened.wakeSnoozed()).map(e => e.subject), ["Mail 1"]);
   const { emails } = await reopened.getEmails("inbox");
   assert.deepEqual(emails.map(e => e.subject), ["Mail 1", "Mail 2"]);
   assert.equal(emails[0].isUnread, true);
@@ -51,7 +51,7 @@ test("mail moved out of Snoozed stays where it was put, and the move can be undo
   assert.deepEqual(await inFolder("archive"), ["Mail 1"]);
   assert.equal(storage.hasSnoozeTime(id), true);
   await storage.moveEmail(id, "snoozed");
-  assert.deepEqual(await storage.wakeSnoozed(), ["Mail 1"]);
+  assert.deepEqual((await storage.wakeSnoozed()).map(e => e.subject), ["Mail 1"]);
 });
 
 test("a new message brings its snoozed conversation back early, and only that one", async () => {

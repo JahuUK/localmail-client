@@ -615,6 +615,21 @@ export class UserStorage {
     return this.toPage(entries, opts);
   }
 
+  /** What a notification shows about these emails. Leaves out any that no longer exist. */
+  getNotificationDetails(ids: string[]) {
+    return ids.flatMap(id => {
+      const e = this.emailIndex.get(id);
+      if (!e) return [];
+      return [{
+        id,
+        from: e.sender.name || e.sender.email,
+        subject: e.subject,
+        account: e.accountEmail,
+        isWaiting: e.isUnread && e.folder === "inbox",
+      }];
+    });
+  }
+
   async getEmailsByLabel(labelId: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
     const entries = Array.from(this.emailIndex.values())
       .filter(e => e.labels?.includes(labelId) && e.folder !== "trash" && e.folder !== "spam");
@@ -719,7 +734,7 @@ export class UserStorage {
    * Puts snoozed emails whose time has come back in the inbox, and those in the
    * same conversation as newly arrived mail. Returns the subject of each conversation.
    */
-  async wakeSnoozed(arrivedIds: string[] = []): Promise<string[]> {
+  async wakeSnoozed(arrivedIds: string[] = []): Promise<{ id: string; subject: string }[]> {
     const snoozed = Array.from(this.emailIndex.values()).filter(e => e.folder === "snoozed" && e.snoozedUntil);
     if (snoozed.length === 0) return [];
     const now = Date.now();
@@ -731,15 +746,15 @@ export class UserStorage {
       .filter(e => Date.parse(e.snoozedUntil!) <= now || answered.has(threadIds.get(e.id)))
       .sort((a, b) => b.dateMs - a.dateMs);
 
-    const subjects = new Map<string | undefined, string>();
+    const newest = new Map<string | undefined, { id: string; subject: string }>();
     for (const { id, subject } of waking) {
       const threadId = threadIds.get(id);
       // Only the newest message of a conversation becomes unread again
-      const unread = subjects.has(threadId) ? {} : { isUnread: true };
+      const unread = newest.has(threadId) ? {} : { isUnread: true };
       const updates = { folder: "inbox", snoozedUntil: undefined, snoozeReturnedAt: new Date(now).toISOString(), ...unread };
-      if (await this.updateEmail(id, updates)) subjects.set(threadId, subject);
+      if (await this.updateEmail(id, updates) && !newest.has(threadId)) newest.set(threadId, { id, subject });
     }
-    return Array.from(subjects.values());
+    return Array.from(newest.values());
   }
 
   /** Sets, moves or (with 0 days) clears the reminder on a sent email. */

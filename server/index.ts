@@ -4,6 +4,7 @@ import session from "express-session";
 import { registerRoutes, addLog } from "./routes";
 import { serveStatic } from "./static";
 import { REMEMBER_ME_MS, getSessionSecret, sessionStore } from "./sessionStore";
+import { csrfProtection } from "./csrfProtection";
 import { createServer } from "http";
 
 const app = express();
@@ -56,6 +57,7 @@ app.use(
     },
   })
 );
+app.use(csrfProtection);
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
