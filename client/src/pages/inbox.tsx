@@ -25,6 +25,7 @@ import {
 import { wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { ComposePanel } from "@/components/mail/compose-panel";
+import { PullToRefresh } from "@/components/mail/pull-to-refresh";
 import { EmailList } from "@/components/mail/email-list";
 import { EmailView } from "@/components/mail/email-view";
 import { CreateLabelButton } from "@/components/mail/label-controls";
@@ -824,6 +825,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   useBackToClose(isDetailOpen, closeDetail);
   useBackToClose(mobileSidebarOpen, () => setMobileSidebarOpen(false));
   useBackToClose(settingsOpen, () => setSettingsOpen(false));
+  useBackToClose(!!confirmDeleteIds, () => setConfirmDeleteIds(null));
 
   const getLabelById = (id: string) => labels.find(l => l.id === id);
 
@@ -1490,6 +1492,12 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                 <span>Spam is automatically emptied after <strong>{settings?.spamRetentionDays || 30} days</strong>. Messages in here will not appear in search results.</span>
               </div>
             )}
+            {checkingMail && (
+              <div className="flex items-center gap-2 px-4 py-1.5 bg-[#f6f8fc] border-b border-[#e0e0e0] text-[12px] text-[#5f6368]" role="status" data-testid="checking-mail">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />Checking for new mail...
+              </div>
+            )}
+            <PullToRefresh onRefresh={() => { queryClient.invalidateQueries(); checkForNewMail(); }}>
             <EmailList
               threads={threads}
               isLoading={emailsQuery.isLoading}
@@ -1520,6 +1528,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               onSelectThread={handleSelectThread}
               searchQuery={searchQuery}
             />
+            </PullToRefresh>
           </div>
         ) : threadEmails ? (
           <ThreadView
