@@ -2,6 +2,7 @@ import {
   Inbox as InboxIcon, Send, FileText, Trash2, Archive, Star, Clock, Mail, AlertCircle,
 } from "lucide-react";
 import { format, isToday, isThisYear } from "date-fns";
+import type { Email } from "@shared/schema";
 
 /** savedId: the id of the file in the saved draft that it was opened from */
 export type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; savedId?: string };
@@ -43,8 +44,27 @@ export const FOLDERS = [
   { id: "spam", label: "Spam", icon: AlertCircle },
 ];
 
-export function normalizeSubject(subject: string): string {
-  return (subject || "").replace(/^(Re|Fwd?|RE|FW?)(\[\d+\])?:\s*/gi, "").trim().toLowerCase();
+/** Splits listed emails into conversations, newest first, with each one's messages oldest first. */
+export function groupByThread(emails: Email[]): Email[][] {
+  const time = (e: Email) => new Date(e.date).getTime();
+  const threads = new Map<string, Email[]>();
+  for (const email of [...emails].sort((a, b) => time(a) - time(b))) {
+    const key = email.threadId || email.id;
+    const thread = threads.get(key);
+    if (thread) thread.push(email);
+    else threads.set(key, [email]);
+  }
+  const latest = (thread: Email[]) => time(thread[thread.length - 1]);
+  return Array.from(threads.values()).sort((a, b) => latest(b) - latest(a));
+}
+
+/**
+ * The messages to move when a conversation is archived or filed. Sent mail stays
+ * in Sent, unless there is nothing else in the conversation.
+ */
+export function movableInThread(thread: Email[]): Email[] {
+  const received = thread.filter(e => e.folder !== "sent");
+  return received.length > 0 ? received : thread;
 }
 
 const AVATAR_COLORS = ["#1a73e8", "#34a853", "#ea4335", "#fbbc04", "#0f9d58", "#ab47bc", "#00acc1", "#e64a19", "#7cb342", "#039be5"];
