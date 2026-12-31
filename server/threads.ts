@@ -7,6 +7,7 @@ export interface ThreadableEmail {
   dateMs: number;
   folder: string;
   messageId?: string;
+  sentMessageId?: string;
   inReplyTo?: string;
   /** Message ids from the In-Reply-To and References headers */
   refs?: string[];
@@ -75,7 +76,7 @@ export function groupIntoThreads(emails: ThreadableEmail[], ownAddresses: string
     const subject = email.subject || "";
     // Mailing lists and mail filters add tags such as [EXTERNAL] along the way
     const linkSubject = stripPrefixes(subject, [REPLY_PREFIX, TAG_PREFIX]);
-    for (const messageId of [email.messageId, ...(email.refs || [])]) {
+    for (const messageId of [email.messageId, email.sentMessageId, ...(email.refs || [])]) {
       if (messageId) join(email.id, `${messageId}\n${linkSubject}`);
     }
 

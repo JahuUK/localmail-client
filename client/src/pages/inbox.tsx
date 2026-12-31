@@ -7,7 +7,7 @@ import {
   Inbox as InboxIcon, Send, FileText, Trash2, Archive, Search, Star, ArrowLeft, MoreVertical, X,
   Settings, RefreshCw, Mail, Pencil, AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Loader2,
   Download, LogOut, AtSign, SquareCheck, Minus, FolderInput, MailOpen, Filter, Menu, Folder,
-  ShieldCheck,
+  ShieldCheck, AlarmClock,
 } from "lucide-react";
 import { format } from "date-fns";
 import type { Email, EmailLabel, GeneralSettings, MailAccount, CustomFolder } from "@shared/schema";
@@ -32,9 +32,12 @@ import { EmailList } from "@/components/mail/email-list";
 import { EmailView } from "@/components/mail/email-view";
 import { CreateLabelButton } from "@/components/mail/label-controls";
 import { ThreadView } from "@/components/mail/thread-view";
+import { FollowUpBanner } from "@/components/mail/follow-ups";
+import { SnoozeDialog, snoozable } from "@/components/mail/snooze";
+import { formatSnoozeTime } from "@/lib/snooze";
+import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread, arrivalTime } from "@/lib/mail";
 import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
 import { explainProblem, useCollectionProblems } from "@/lib/collection";
-import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread } from "@/lib/mail";
 
 /** How many of the newest inbox messages are watched for new-mail notifications */
 const NOTIFY_WINDOW = 50;
@@ -92,6 +95,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const sidebarCollapsed = sidebarCollapsedSetting && !isMobile;
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
   const [checkingMail, setCheckingMail] = useState(false);
+  const [snoozing, setSnoozing] = useState<Email[] | null>(null);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
@@ -183,6 +187,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     refetchInterval: 30_000,
     enabled: notifyEnabled,
   });
+  // Mail that comes back from being snoozed is announced again
+  const arrivalKey = (e: Email) => `${e.id} ${e.snoozeReturnedAt || ""}`;
   const knownInboxIdsRef = useRef<Set<string> | null>(null);
   const oldestWatchedRef = useRef(0);
   const openFromNotificationRef = useRef<(email: Email) => void>(() => {});
@@ -192,14 +198,14 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     const known = knownInboxIdsRef.current;
     // Older mail slides into the window when newer mail is deleted; that isn't new
     const fresh = known
-      ? latest.filter(e => !known.has(e.id) && e.isUnread && new Date(e.date).getTime() >= oldestWatchedRef.current)
+      ? latest.filter(e => !known.has(arrivalKey(e)) && e.isUnread && arrivalTime(e) >= oldestWatchedRef.current)
       : [];
-    knownInboxIdsRef.current = new Set([...Array.from(known || []), ...latest.map(e => e.id)]);
-    oldestWatchedRef.current = latest.length < NOTIFY_WINDOW ? 0 : Math.min(...latest.map(e => new Date(e.date).getTime()));
+    knownInboxIdsRef.current = new Set([...Array.from(known || []), ...latest.map(arrivalKey)]);
+    oldestWatchedRef.current = latest.length < NOTIFY_WINDOW ? 0 : Math.min(...latest.map(arrivalTime));
     if (!notifyEnabled || fresh.length === 0) return;
     const single = fresh.length === 1 ? fresh[0] : null;
     try {
-      const n = new Notification(single ? `New email from ${single.sender.name || single.sender.email}` : `${fresh.length} new messages`, {
+      const n = new Notification(single?.snoozeReturnedAt ? "Back from snooze" : single ? `New email from ${single.sender.name || single.sender.email}` : `${fresh.length} new messages`, {
         body: fresh.map(e => e.subject).join(", "),
         icon: "/favicon.ico",
         tag: "localmail-new",
@@ -244,6 +250,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     () => conversationView ? groupByThread(allEmails) : allEmails.map(e => [e]),
     [emailsQuery.data, conversationView],
   );
+  const selectedEmails = allEmails.filter(e => selectedEmailIds.has(e.id));
   const selectedThreadCount = threads.filter(t => t.some(e => selectedEmailIds.has(e.id))).length;
 
   // The open message can drop out of the list behind it, for example when reading it
@@ -397,6 +404,31 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     if (moving.length > 0) moveMutation.mutate({ ids: moving.map(e => e.id), folder });
   };
 
+  const snoozeMutation = useMutation({
+    mutationFn: async ({ ids, until }: { ids: string[]; until: Date }) => {
+      const origin = new Map<string, string[]>();
+      for (const { id, folder } of snoozing || []) {
+        if (folder !== "snoozed") origin.set(folder, [...(origin.get(folder) || []), id]);
+      }
+      await apiRequest("POST", "/api/emails/batch/snooze", { ids, until: until.toISOString() });
+      return origin;
+    },
+    onSuccess: (origin, { until }) => {
+      queryClient.invalidateQueries();
+      setSnoozing(null);
+      setSelectedEmailIds(new Set());
+      closeDetail();
+      toast({
+        title: `Snoozed until ${formatSnoozeTime(until, settings?.clockFormat)}.`,
+        duration: 8000,
+        action: origin.size > 0
+          ? <ToastAction altText="Undo" onClick={() => undoMove(origin)} data-testid="button-undo-snooze">Undo</ToastAction>
+          : undefined,
+      });
+    },
+    onError: (err: Error) => toast({ title: "Not snoozed", description: err.message, variant: "destructive" }),
+  });
+
   const permanentDeleteMutation = useMutation({
     mutationFn: async (ids: string[]) => {
       const res = await apiRequest("POST", "/api/emails/batch/delete", { ids });
@@ -504,7 +536,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     },
   });
 
-  const isBulkBusy = moveMutation.isPending || permanentDeleteMutation.isPending || bulkReadMutation.isPending || bulkStarMutation.isPending;
+  const isBulkBusy = moveMutation.isPending || permanentDeleteMutation.isPending || bulkReadMutation.isPending || bulkStarMutation.isPending || snoozeMutation.isPending;
 
   const checkForNewMail = async (only?: string[]) => {
     const list = (accountsQuery.data || []).filter(a => !only || only.includes(a.id));
@@ -591,6 +623,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         body: draft.bodyHtml || draft.body,
         inReplyTo: draft.inReplyTo,
         references: draft.references,
+        followUpDays: draft.followUpDays,
         // Drafts saved by older versions hold the account's id here, not its address
         accountId: accounts.find(a => a.email === draft.accountEmail || a.id === draft.accountEmail)?.id,
         attachments,
@@ -694,6 +727,30 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       });
       setComposeOpen(true);
     } catch {}
+  };
+
+  /** Writes again to the people who haven't answered a sent email. */
+  const handleFollowUp = async (sent: Email) => {
+    if (composeOpen) {
+      toast({ title: "Another message is open", description: "Send or close it first." });
+      return;
+    }
+    try {
+      const full: Email = await (await apiRequest("GET", `/api/emails/${sent.id}`)).json();
+      const addresses = (list?: { email: string }[]) => (list || []).map(p => p.email).join(", ");
+      setComposeDefaults({
+        to: addresses(full.to),
+        cc: addresses(full.cc),
+        subject: /^re:/i.test(full.subject) ? full.subject : `Re: ${full.subject}`,
+        body: buildQuotedBody(full, full.bodyHtml || full.body),
+        inReplyTo: full.sentMessageId,
+        references: [full.references || full.inReplyTo, full.sentMessageId].filter(Boolean).join(" ") || undefined,
+        accountEmail: full.accountEmail,
+      });
+      setComposeOpen(true);
+    } catch (err: any) {
+      toast({ title: "Could not open the email", description: err.message, variant: "destructive" });
+    }
   };
 
   const handleForward = async () => {
@@ -1390,6 +1447,13 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     onClick={() => deleteEmails(Array.from(selectedEmailIds))}>
                     <Trash2 className="h-[18px] w-[18px] text-[#5f6368]" />
                   </Button>
+                  {snoozable(selectedEmails).length > 0 && (
+                    <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Snooze" data-testid="button-bulk-snooze"
+                      disabled={isBulkBusy}
+                      onClick={() => setSnoozing(snoozable(selectedEmails))}>
+                      <AlarmClock className="h-[18px] w-[18px] text-[#5f6368]" />
+                    </Button>
+                  )}
                   <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-[#f1f3f4] transition-colors" title="Mark as read" data-testid="button-bulk-read"
                     disabled={isBulkBusy}
                     onClick={() => bulkReadMutation.mutate({ ids: Array.from(selectedEmailIds), isUnread: false })}>
@@ -1514,6 +1578,12 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />Checking for new mail...
               </div>
             )}
+            <FollowUpBanner
+              visible={!isAwayFromInbox && !isFiltering}
+              notify={notifyEnabled}
+              onOpen={handleSelectEmail}
+              onFollowUp={handleFollowUp}
+            />
             <PullToRefresh onRefresh={() => { queryClient.invalidateQueries(); checkForNewMail(); }}>
             <EmailList
               threads={threads}
@@ -1534,6 +1604,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
               customFolders={customFolders}
               activeFolder={activeFolder}
               onArchive={(ids) => moveEmails(ids, "archive")}
+              onSnooze={(emails) => setSnoozing(snoozable(emails))}
               onDelete={deleteEmails}
               onMarkRead={(ids, isUnread) => bulkReadMutation.mutate({ ids, isUnread })}
               onMoveToFolder={moveEmails}
@@ -1553,6 +1624,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             showLabels={settings?.showLabels !== false}
             onBack={closeDetail}
             onArchiveAll={(ids) => moveEmails(ids, "archive")}
+            onSnooze={(emails) => setSnoozing(snoozable(emails))}
             onDeleteAll={deleteEmails}
             onStar={(id) => starMutation.mutate([id])}
             onToggleRead={(id, isUnread) => readMutation.mutate({ id, isUnread })}
@@ -1567,6 +1639,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             activeFolder={activeFolder}
             onBack={closeDetail}
             onArchive={() => moveMutation.mutate({ ids: [selectedEmail!.id], folder: "archive" })}
+            onSnooze={() => setSnoozing([selectedEmail!])}
             onDelete={() => deleteEmails([selectedEmail!.id])}
             onStar={() => starMutation.mutate([selectedEmail!.id])}
             onToggleRead={() => readMutation.mutate({ id: selectedEmail!.id, isUnread: !selectedEmail!.isUnread })}
@@ -1605,6 +1678,14 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
           Compose
         </button>
       )}
+
+      <SnoozeDialog
+        emails={snoozing}
+        clockFormat={settings?.clockFormat || "12h"}
+        onClose={() => setSnoozing(null)}
+        onSnooze={(ids, until) => snoozeMutation.mutate({ ids, until })}
+        onReturn={(ids) => { setSnoozing(null); moveMutation.mutate({ ids, folder: "inbox" }); }}
+      />
 
       <AlertDialog open={!!confirmDeleteIds} onOpenChange={(v) => { if (!v) setConfirmDeleteIds(null); }}>
         <AlertDialogContent data-testid="dialog-confirm-delete">

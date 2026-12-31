@@ -14,6 +14,7 @@ import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { adoptSignature, applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
 import { formatFileSize } from "@/components/mail/attachments";
+import { FollowUpPicker, useFollowUpChoice } from "@/components/mail/follow-ups";
 import { ChipInput } from "@/components/mail/chip-input";
 import { type ComposeDefaults, type ComposeAttachment, SIGNATURE_KEPT_TOAST, whyFileDoesNotFit } from "@/lib/mail";
 
@@ -62,6 +63,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
   const [isDragOver, setIsDragOver] = useState(false);
   const [scheduledFor, setScheduledFor] = useState<string>("");
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const followUp = useFollowUpChoice(!!inReplyTo, defaults?.followUpDays);
   const [quotedContent, setQuotedContent] = useState("");
   const [showQuotedText, setShowQuotedText] = useState(false);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
@@ -256,7 +258,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     // Let a save that is already running finish, so this one isn't skipped
     while (savingRef.current) await savingRef.current;
     if (stopSavingRef.current) return true;
-    const draftData = { to, cc: cc || undefined, bcc: bcc || undefined, subject, body, accountId: selectedAccountId || undefined, inReplyTo, references };
+    const draftData = { to, cc: cc || undefined, bcc: bcc || undefined, subject, body, accountId: selectedAccountId || undefined, inReplyTo, references, followUpDays: followUp.days };
     const save = async () => {
       try {
         const currentDraftId = draftIdRef.current;
@@ -279,7 +281,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     savingRef.current = null;
     refreshDrafts();
     return ok;
-  }, [to, cc, bcc, subject, body, selectedAccountId, inReplyTo, references, hasContent, queryClient]);
+  }, [to, cc, bcc, subject, body, selectedAccountId, inReplyTo, references, followUp.days, hasContent, queryClient]);
 
   useEffect(() => {
     if (!open || (!hasContent && savedFilesRef.current.size === 0) || !userHasEditedRef.current) return;
@@ -288,7 +290,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
       saveDraft();
     }, 2000);
     return () => { if (draftTimerRef.current) clearTimeout(draftTimerRef.current); };
-  }, [to, cc, bcc, subject, body, attachments, selectedAccountId, open, hasContent, saveDraft]);
+  }, [to, cc, bcc, subject, body, attachments, selectedAccountId, followUp.days, open, hasContent, saveDraft]);
 
   /** alreadyDeleted: the draft that the server has deleted itself, on sending the message. */
   const deleteDraft = async (alreadyDeleted?: string | null) => {
@@ -314,6 +316,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     setInReplyTo(undefined); setReferences(undefined);
     setContactSuggestions([]); setActiveContactField(null); setContactQuery("");
     setScheduledFor(""); setShowScheduleMenu(false);
+    followUp.reset();
     if (editorRef.current) editorRef.current.innerHTML = "";
   };
 
@@ -529,6 +532,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
         inReplyTo,
         references,
         scheduledFor: sendAt?.toISOString(),
+        followUpDays: followUp.days,
         attachments: attachmentsRef.current.length > 0 ? attachmentsRef.current : undefined,
         draftId: draftId || undefined,
       });
@@ -834,6 +838,8 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
               </div>
             )}
           </div>
+
+          <FollowUpPicker days={followUp.days} onChange={days => { userHasEditedRef.current = true; followUp.setDays(days); }} />
 
           <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 

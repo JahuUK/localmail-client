@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
 import { formatFileSize } from "@/components/mail/attachments";
+import { FollowUpPicker, useFollowUpChoice } from "@/components/mail/follow-ups";
 import { ChipInput } from "@/components/mail/chip-input";
 import { type ComposeAttachment, type ComposeDefaults, SIGNATURE_KEPT_TOAST, whyFileDoesNotFit } from "@/lib/mail";
 
@@ -317,6 +318,8 @@ export function InlineReplyComposer({
     setContactSuggestions([]);
   };
 
+  const followUp = useFollowUpChoice(!!defaults.inReplyTo, defaults.followUpDays);
+
   const handleSend = async () => {
     if (!to || !subject || sending) return;
     if (!selectedAccountId) {
@@ -334,6 +337,7 @@ export function InlineReplyComposer({
         body,
         inReplyTo: defaults.inReplyTo || undefined,
         references: defaults.references || undefined,
+        followUpDays: followUp.days,
         attachments: attachments.length > 0 ? attachments : undefined,
       });
       reportSendResult(saved.id, saved.undoSeconds);
@@ -351,6 +355,7 @@ export function InlineReplyComposer({
     references: defaults.references,
     accountEmail: defaults.accountEmail,
     accountId: selectedAccountId,
+    followUpDays: followUp.days,
     hasSignature: true,
   });
 
@@ -524,6 +529,8 @@ export function InlineReplyComposer({
           >
             {sending ? "Sending..." : "Send"}
           </Button>
+
+          <FollowUpPicker days={followUp.days} onChange={followUp.setDays} />
 
           <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
