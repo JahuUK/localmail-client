@@ -68,6 +68,10 @@ export const emailSchema = z.object({
   nextSendAt: z.string().optional(),
   inReplyTo: z.string().optional(),
   references: z.string().optional(),
+  /** Which conversation this is in. Worked out when listing mail, never stored. */
+  threadId: z.string().optional(),
+  /** When the user last replied to this. Worked out when reading mail, never stored. */
+  repliedAt: z.string().optional(),
   trackingPixelsBlocked: z.number().optional(),
 });
 
