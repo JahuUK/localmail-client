@@ -351,13 +351,17 @@
   color: #e8eaed !important;
 }
 
-.dark [class*="bg-[#f6f8fc]"],
-.dark [class*="bg-[#fafbfd]"],
-.dark [class*="bg-[#eaf1fb]"] {
+.dark [class^="bg-[#f6f8fc]"],
+.dark [class*=" bg-[#f6f8fc]"],
+.dark [class^="bg-[#fafbfd]"],
+.dark [class*=" bg-[#fafbfd]"],
+.dark [class^="bg-[#eaf1fb]"],
+.dark [class*=" bg-[#eaf1fb]"] {
   background-color: #1e1e1e !important;
 }
 
-.dark [class*="bg-white"]:not([class*="rounded-full"][class*="absolute"]),
+.dark [class^="bg-white"]:not([class*="rounded-full"][class*="absolute"]),
+.dark [class*=" bg-white"]:not([class*="rounded-full"][class*="absolute"]),
 .dark .bg-white:not([class*="rounded-full"][class*="absolute"]) {
   background-color: #2b2b2b !important;
 }
@@ -366,11 +370,13 @@
   background-color: rgba(255,255,255,0.15) !important;
 }
 
-.dark [class*="bg-[#f2f2f2]"] {
+.dark [class^="bg-[#f2f2f2]"],
+.dark [class*=" bg-[#f2f2f2]"] {
   background-color: #252525 !important;
 }
 
-.dark [class*="bg-[#f1f3f4]"] {
+.dark [class^="bg-[#f1f3f4]"],
+.dark [class*=" bg-[#f1f3f4]"] {
   background-color: #353535 !important;
 }
 
@@ -401,37 +407,45 @@
   border-color: #3c4043 !important;
 }
 
-.dark [class*="bg-[#d3e3fd]"] {
+.dark [class^="bg-[#d3e3fd]"],
+.dark [class*=" bg-[#d3e3fd]"] {
   background-color: #2d4a68 !important;
   color: #d2e3fc !important;
 }
 
-.dark [class*="bg-[#c2e7ff]"] {
+.dark [class^="bg-[#c2e7ff]"],
+.dark [class*=" bg-[#c2e7ff]"] {
   background-color: #1f3d5a !important;
   color: #8ab4f8 !important;
 }
 
-.dark [class*="bg-[#e8eaed]"] {
+.dark [class^="bg-[#e8eaed]"],
+.dark [class*=" bg-[#e8eaed]"] {
   background-color: #353535 !important;
 }
 
-.dark [class*="bg-[#c2dbff]"] {
+.dark [class^="bg-[#c2dbff]"],
+.dark [class*=" bg-[#c2dbff]"] {
   background-color: #283b54 !important;
 }
 
-.dark [class*="bg-[#e8f0fe]"] {
+.dark [class^="bg-[#e8f0fe]"],
+.dark [class*=" bg-[#e8f0fe]"] {
   background-color: #283b54 !important;
 }
 
-.dark [class*="bg-[#fef7e0]"] {
+.dark [class^="bg-[#fef7e0]"],
+.dark [class*=" bg-[#fef7e0]"] {
   background-color: #3e3000 !important;
 }
 
-.dark [class*="bg-[#fce8e6]"] {
+.dark [class^="bg-[#fce8e6]"],
+.dark [class*=" bg-[#fce8e6]"] {
   background-color: #3e1515 !important;
 }
 
-.dark [class*="bg-[#404040]"] {
+.dark [class^="bg-[#404040]"],
+.dark [class*=" bg-[#404040]"] {
   background-color: #2b2b2b !important;
 }
 
@@ -536,4 +550,18 @@
 .dark [class*="rounded-2xl"][class*="bg-white"],
 .dark [class*="rounded-2xl"].bg-white {
   background-color: #262626 !important;
+}
+
+.dark [class*="text-[#0b57d0]"],
+.dark [class*="text-[#1a73e8]"] {
+  color: #8ab4f8 !important;
+}
+
+/* Senders design HTML mail for a white page, often with dark text and no
+   background of their own, so give it one instead of showing dark on dark. */
+.dark .email-html-body {
+  color-scheme: light;
+  background-color: #ffffff;
+  border-radius: 8px;
+  padding: 12px;
 }
