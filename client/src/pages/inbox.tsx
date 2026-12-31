@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
+import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
 import { CollectionAlert } from "@/components/mail/collection-alert";
 import { ComposePanel } from "@/components/mail/compose-panel";
 import { PullToRefresh } from "@/components/mail/pull-to-refresh";
@@ -613,7 +614,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
           reader.onerror = () => reject(reader.error);
           reader.readAsDataURL(blob);
         });
-        return { name: a.filename, size: a.size, type: a.contentType, dataUrl, inDraft: true };
+        return { name: a.filename, size: a.size, type: a.contentType, dataUrl, savedId: a.id };
       }));
       const addresses = (list?: { email: string }[]) => (list || []).map(p => p.email).join(", ");
       setComposeDefaults({
@@ -637,6 +638,20 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       toast({ title: "Could not open the draft", description: err.message, variant: "destructive" });
     }
   };
+
+  /** Opens a message that was taken back after pressing Send. */
+  const reopenUndone = (id: string) => {
+    if (selectedEmailId === id) closeDetail();
+    if (composeOpen) toast({ title: "Not sent", description: "The message is in Drafts, because you have another one open." });
+    else openDraft(id);
+  };
+  const reopenUndoneRef = useRef(reopenUndone);
+  reopenUndoneRef.current = reopenUndone;
+  useEffect(() => {
+    const handler = (e: Event) => reopenUndoneRef.current((e as CustomEvent<string>).detail);
+    window.addEventListener(SEND_UNDONE_EVENT, handler);
+    return () => window.removeEventListener(SEND_UNDONE_EVENT, handler);
+  }, []);
 
   const handleSelectEmail = (email: Email) => {
     if (email.folder === "drafts") {
@@ -1690,7 +1705,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             onForwardAsAttachment={handleForwardAsAttachment}
             clockFormat={settings?.clockFormat || "12h"}
             signature={settings?.signature || ""}
-            sendCancellation={settings?.sendCancellation || 0}
             defaultSendAccountId={settings?.defaultSendAccountId || ""}
             replyStyle={settings?.replyStyle || "popout"}
             onPopOutCompose={(defaults) => {
@@ -1764,7 +1778,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       </nav>
 
       {ReactDOM.createPortal(
-        <ComposePanel open={composeOpen} onClose={() => { setComposeOpen(false); setComposeDefaults(null); }} signature={settings?.signature || ""} sendCancellation={settings?.sendCancellation || 0} defaultSendAccountId={settings?.defaultSendAccountId || ""} defaults={composeDefaults} />,
+        <ComposePanel open={composeOpen} onClose={() => { setComposeOpen(false); setComposeDefaults(null); }} signature={settings?.signature || ""} defaultSendAccountId={settings?.defaultSendAccountId || ""} defaults={composeDefaults} />,
         document.body
       )}
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} openOn={settingsTab} />

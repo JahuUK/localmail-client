@@ -12,7 +12,7 @@ import { applySignature, resolveSignature, type AppliedSignature } from "@/lib/s
 import { formatFileSize } from "@/components/mail/attachments";
 import { FollowUpPicker, useFollowUpChoice } from "@/components/mail/follow-ups";
 import { ChipInput } from "@/components/mail/chip-input";
-import { type ComposeDefaults, SIGNATURE_KEPT_TOAST } from "@/lib/mail";
+import { type ComposeAttachment, type ComposeDefaults, SIGNATURE_KEPT_TOAST, whyFileDoesNotFit } from "@/lib/mail";
 
 export function InlineReplyComposer({
   mode,
@@ -21,7 +21,6 @@ export function InlineReplyComposer({
   smtpAccounts,
   defaultSendAccountId,
   signature: defaultSignature,
-  sendCancellation,
   onClose,
   onPopOut,
 }: {
@@ -31,7 +30,6 @@ export function InlineReplyComposer({
   smtpAccounts: Pop3Account[];
   defaultSendAccountId: string;
   signature: string;
-  sendCancellation: number;
   onClose: () => void;
   onPopOut: (state: ComposeDefaults) => void;
 }) {
@@ -42,7 +40,8 @@ export function InlineReplyComposer({
   const [subject, setSubject] = useState(defaults.subject || "");
   const [body, setBody] = useState(defaults.body || "");
 
-  const [attachments, setAttachments] = useState<{ name: string; size: number; type: string; dataUrl: string }[]>([]);
+  const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
+  const attachmentsRef = useRef<ComposeAttachment[]>([]);
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [sending, setSending] = useState(false);
@@ -75,7 +74,14 @@ export function InlineReplyComposer({
     Array.from(files).forEach(file => {
       const reader = new FileReader();
       reader.onload = () => {
-        setAttachments(prev => [...prev, { name: file.name, size: file.size, type: file.type, dataUrl: reader.result as string }]);
+        const added = { name: file.name, size: file.size, type: file.type, dataUrl: reader.result as string };
+        const problem = whyFileDoesNotFit(added, attachmentsRef.current);
+        if (problem) {
+          toast(problem);
+          return;
+        }
+        attachmentsRef.current = [...attachmentsRef.current, added];
+        setAttachments(attachmentsRef.current);
       };
       reader.readAsDataURL(file);
     });
@@ -274,7 +280,8 @@ export function InlineReplyComposer({
   };
 
   const removeAttachment = (index: number) => {
-    setAttachments(prev => prev.filter((_, i) => i !== index));
+    attachmentsRef.current = attachmentsRef.current.filter((_, i) => i !== index);
+    setAttachments(attachmentsRef.current);
   };
 
   const handleContactFieldChange = (field: "to" | "cc" | "bcc", value: string) => {
@@ -333,7 +340,7 @@ export function InlineReplyComposer({
         followUpDays: followUp.days,
         attachments: attachments.length > 0 ? attachments : undefined,
       });
-      reportSendResult(saved.id);
+      reportSendResult(saved.id, saved.undoSeconds);
       onClose();
     } catch (err: any) {
       toast({ title: "Not sent", description: err.message, variant: "destructive" });
@@ -343,7 +350,7 @@ export function InlineReplyComposer({
   };
 
   const getCurrentState = () => ({
-    to, cc, subject, body,
+    to, cc, bcc, subject, body, attachments,
     inReplyTo: defaults.inReplyTo,
     references: defaults.references,
     accountEmail: defaults.accountEmail,

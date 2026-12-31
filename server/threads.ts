@@ -60,9 +60,10 @@ export function groupIntoThreads(emails: ThreadableEmail[], ownAddresses: string
   };
 
   // Unsent mail is always listed by itself, so that nothing done to a
-  // conversation can delete a draft or stop a scheduled message.
+  // conversation can delete a draft or stop a scheduled message. The same goes
+  // for a reply that is still waiting to be sent or retried.
   const groupable = emails
-    .filter(e => e.folder !== "drafts" && e.folder !== "scheduled")
+    .filter(e => e.folder !== "drafts" && e.folder !== "scheduled" && e.sendStatus !== "sending")
     .sort((a, b) => a.dateMs - b.dateMs);
 
   const own = new Set(ownAddresses.map(a => a.toLowerCase()));

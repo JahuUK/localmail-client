@@ -4,8 +4,22 @@ import {
 import { format, isToday, isThisYear } from "date-fns";
 import type { Email } from "@shared/schema";
 
-/** inDraft: already stored with the saved draft, as when a scheduled message was cancelled */
-export type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; inDraft?: boolean };
+/** savedId: the id of the file in the saved draft that it was opened from */
+export type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; savedId?: string };
+
+/** The server accepts requests up to 50 MB, and files grow by a third on the way there. */
+const MAX_ATTACHMENTS_BYTES = 36 * 1024 * 1024;
+
+/** Says why a file can't be added to a message, or answers undefined if it can. */
+export function whyFileDoesNotFit(file: { name: string; size: number }, attached: { size: number }[]) {
+  const total = attached.reduce((sum, a) => sum + a.size, file.size);
+  if (total <= MAX_ATTACHMENTS_BYTES) return undefined;
+  return {
+    title: "File not attached",
+    description: `"${file.name}" is too large. The files in one message can be 36 MB in total.`,
+    variant: "destructive" as const,
+  };
+}
 
 export type ComposeDefaults = {
   to?: string; cc?: string; bcc?: string; subject?: string; body?: string;

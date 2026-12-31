@@ -14,7 +14,7 @@ A self-hosted, Gmail-inspired email client. Connect your existing email accounts
 - **Signatures** — A default signature, plus an optional one per account that follows the From address
 - **Gmail-style UI** — Folders, labels, starring, multi-select, bulk actions, drag-and-drop, dark mode
 - **Rich HTML emails** — Safely rendered HTML with inline images, plus plain text toggle
-- **Compose** — Rich text editor with CC/BCC, attachments, image paste, contact autocomplete, and auto-save drafts
+- **Compose** — Rich text editor with CC/BCC, attachments, image paste, contact autocomplete, auto-save drafts (files included), and undo send
 - **Multi-user** — Each user gets their own isolated mailbox, accounts, labels, and settings
 - **Admin panel** — Manage users, reset passwords, oversee the instance
 - **Email rules** — Automatically move, label, star, or mark emails on arrival

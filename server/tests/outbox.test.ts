@@ -2,10 +2,12 @@ import "./tempData";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "crypto";
+import { mkdirSync, writeFileSync } from "fs";
+import { join } from "path";
 import type { InsertEmail } from "@shared/schema";
 import { UserStorage } from "../storage";
 import { decodeAttachment, saveAttachmentsToDisk } from "../mail";
-import { deliverEmail, holdRestoredEmails, processOutbox } from "../outbox";
+import { deliverEmail, holdRestoredEmails, processOutbox, sendAfterUndoWindow, undoSend, undoableSendTime } from "../outbox";
 import { startSmtp } from "./fakeServers";
 
 const HOUR = 3_600_000;
@@ -103,6 +105,63 @@ test("an email interrupted by a restart is reported, not sent twice", async t =>
   await processOutbox(new UserStorage(storage.getUserId()));
   assert.equal(smtp.received.length, 0);
   assert.match((await storage.getEmail(email.id))!.sendError!, /may or may not/);
+});
+
+test("an email in its undo window is sent once when the window ends, also after a restart", async t => {
+  const { smtp, storage, create } = await setup(t);
+  const nextSendAt = undoableSendTime(10);
+  const email = await create({ folder: "sent", sendStatus: "sending", nextSendAt });
+  await processOutbox(storage);
+  assert.equal(smtp.received.length, 0, "not sent early");
+
+  storage.flush();
+  const reopened = new UserStorage(storage.getUserId());
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 12_000 });
+  await Promise.all([processOutbox(reopened), processOutbox(reopened)]);
+  await processOutbox(reopened);
+  assert.equal(smtp.received.length, 1);
+  assert.equal((await reopened.getEmail(email.id))!.sendStatus, "sent");
+  assert.equal(await undoSend(reopened, email.id), false);
+});
+
+test("an email that was taken back becomes a draft with its files, and is never sent", async t => {
+  const { smtp, storage, create } = await setup(t);
+  const { content, ...info } = decodeAttachment({ name: "a.txt", size: 5, type: "text/plain", dataUrl: "data:;base64,aGVsbG8=" });
+  const nextSendAt = at(50);
+  const email = await create({ folder: "sent", sendStatus: "sending", nextSendAt, attachments: [info] });
+  sendAfterUndoWindow(storage, nextSendAt);
+  assert.equal(await undoSend(storage, email.id), true);
+  assert.equal(await undoSend(storage, email.id), false);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await processOutbox(new UserStorage(storage.getUserId()));
+  assert.equal(smtp.received.length, 0);
+  const draft = (await storage.getEmail(email.id))!;
+  assert.equal(draft.folder, "drafts");
+  assert.equal(draft.sendStatus, undefined);
+  assert.deepEqual(draft.attachments, [info]);
+});
+
+test("an email can't be taken back once it is being sent or a try has failed", async t => {
+  const { smtp, storage, create } = await setup(t);
+  const email = await create({ folder: "sent", sendStatus: "sending", nextSendAt: at(-1) });
+  const sending = processOutbox(storage);
+  assert.equal(await undoSend(storage, email.id), false);
+  await sending;
+  assert.equal(smtp.received.length, 1);
+
+  smtp.refuse = "451 try later";
+  const retrying = await create({ folder: "sent", sendStatus: "sending", nextSendAt: at(-1) });
+  await processOutbox(storage);
+  assert.equal(await undoSend(storage, retrying.id), false);
+});
+
+test("the old undo setting carries over only if it was changed from its default", async () => {
+  for (const [old, expected] of [[5, 10], [0, 0], [30, 30], [undefined, 10]]) {
+    const id = randomUUID();
+    mkdirSync(join("data", "users", id), { recursive: true });
+    writeFileSync(join("data", "users", id, "storage.json"), JSON.stringify({ accounts: {}, labels: {}, settings: { sendCancellation: old } }));
+    assert.equal((await new UserStorage(id).getSettings()).undoSendSeconds, expected);
+  }
 });
 
 test("a missing attachment stops the send", async t => {

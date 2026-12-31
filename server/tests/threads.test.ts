@@ -63,6 +63,14 @@ test("drafts and scheduled mail are never part of a conversation", () => {
   ]), ["a", "b", "c"]);
 });
 
+test("a reply waiting to be sent joins its conversation only once it is sent", () => {
+  const conversation = (sendStatus: string) => groups([
+    mail("a", "ann@x", "Hello"), mail("b", ME, "Re: Hello", { folder: "sent", refs: ["<a@x>"], sendStatus }),
+  ]);
+  assert.deepEqual(conversation("sending"), ["a", "b"]);
+  assert.deepEqual(conversation("sent"), ["a+b"]);
+});
+
 test("only the user's own finished replies count as replied", () => {
   const reply = (id: string, more: Partial<ThreadableEmail>) => mail(id, ME, "Re: Hi", { folder: "sent", messageId: undefined, ...more });
   const found = findReplies([
