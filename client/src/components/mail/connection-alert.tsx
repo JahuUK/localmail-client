@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { WifiOff } from "lucide-react";
-import { probeConnection, setConnection, useConnection } from "@/lib/connection";
+import { networkMayHaveChanged, onRecovery, probeConnection, setConnection, useConnection } from "@/lib/connection";
 
 const PROBE_MS = 5000;
 
@@ -9,25 +9,24 @@ const PROBE_MS = 5000;
 export function ConnectionAlert() {
   const connection = useConnection();
   const queryClient = useQueryClient();
-  const wasLost = useRef(false);
+
+  useEffect(() => onRecovery(() => { queryClient.invalidateQueries(); }), [queryClient]);
 
   useEffect(() => {
-    if (connection === "ok") {
-      if (wasLost.current) queryClient.invalidateQueries();
-      wasLost.current = false;
-      return;
-    }
-    wasLost.current = true;
-    const probe = () => { if (!document.hidden) void probeConnection(); };
-    const timer = setInterval(probe, PROBE_MS);
-    document.addEventListener("visibilitychange", probe);
-    window.addEventListener("online", probe);
+    const check = () => { if (!document.hidden) networkMayHaveChanged(); };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", probe);
-      window.removeEventListener("online", probe);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
     };
-  }, [connection, queryClient]);
+  }, []);
+
+  useEffect(() => {
+    if (connection === "ok") return;
+    const timer = setInterval(() => { if (!document.hidden) void probeConnection(); }, PROBE_MS);
+    return () => clearInterval(timer);
+  }, [connection]);
 
   if (connection === "ok") return null;
   const isSignedOut = connection === "signed-out";
