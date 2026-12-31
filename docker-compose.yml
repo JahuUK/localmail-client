@@ -5,7 +5,7 @@
 # Portainer watches that branch.
 services:
   localmail:
-    image: ghcr.io/jahuuk/localmail-app:${LOCALMAIL_TAG:-2026.12.31-2e080c9}
+    image: ghcr.io/jahuuk/localmail-app:${LOCALMAIL_TAG:-2026.12.31-a192fde}
     ports:
       - "${LOCALMAIL_PORT:-5000}:5000"
     volumes:
