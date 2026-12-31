@@ -2,54 +2,31 @@
 
 [![Docker Hub](https://img.shields.io/docker/pulls/jahuuk/localmail-app?logo=docker&label=Docker%20Hub)](https://hub.docker.com/r/jahuuk/localmail-app)
 
-A self-hosted, Gmail-inspired email client. Connect your existing email accounts via POP3, IMAP, and SMTP — read, send, and organise your mail through a familiar web interface, without relying on any third-party cloud service. Your data never leaves your machine.
+A self-hosted email client in the style of Gmail, for your home network. It brings all your email accounts into one inbox that you open in a browser or install on your phone, and keeps the mail on your own machine.
 
-![LoginScreenshot](https://github.com/JahuUK/localmail-client/blob/main/readmescreenshots/image1.png?raw=true)
+![The inbox, with mail from three accounts](readmescreenshots/image1.png)
 
----
+## How it works
+
+LocalMail runs as one Docker container. It collects mail from your existing accounts over POP3 or IMAP, sends through their SMTP servers, and stores everything as files in one data folder, so there is no database to run. Each person who signs in has their own mailbox, accounts and settings.
 
 ## Features
 
-- **Multi-account** — Connect unlimited POP3/IMAP/SMTP accounts (Gmail, Outlook, ProtonMail Bridge, self-hosted, etc.)
-- **Signatures** — A default signature, plus an optional one per account that follows the From address
-- **Gmail-style UI** — Folders, labels, starring, multi-select, bulk actions, drag-and-drop, dark mode
-- **Rich HTML emails** — Safely rendered HTML with inline images, plus plain text toggle
-- **Compose** — Rich text editor with CC/BCC, attachments, image paste, contact autocomplete, auto-save drafts (files included), and undo send
-- **Multi-user** — Each user gets their own isolated mailbox, accounts, labels, and settings
-- **Admin panel** — Manage users, reset passwords, oversee the instance
-- **Email rules** — Automatically move, label, star, or mark emails on arrival
-- **Custom folders** — Create folders with colour coding alongside the standard set
-- **Auto-fetch** — Scheduled polling per account (5–60 min intervals)
-- **Phone app and notifications** — Install it on Android or iPhone and hear about new mail, without email contents passing through Google or Apple ([setup](deploy/phone.md); needs HTTPS)
-- **Backup** — Local file download/restore and scheduled cloud backup (Amazon S3, Azure Blob, Google Cloud Storage)
-- **Activity logs** — Built-in log viewer for fetch, send, backup, and error events
-- **Export and print** — Download any email as a .eml file or print with a clean layout
-- **Attachment previews** — Images with lightbox, inline PDF viewer, standard download for other types
-- **Mobile View** - Mobile device view available similar for mobile devices that can connect to the container (via. VPN or otherwise)
+- **Reading:** conversations, full search, labels, folders, dark mode, and previews of images and PDFs
+- **Writing:** rich text, attachments, drafts, a signature for each account, scheduled sending, and undo send
+- **Staying on top of it:** snooze, reminders when nobody replies, rules that sort mail as it arrives, and a warning when an account stops collecting
+- **Privacy:** tracking pixels are blocked, and pictures are saved when mail arrives, so opening an email doesn't tell the sender
+- **On your phone:** a mobile layout with swipe actions, installable on Android and iPhone with new-mail notifications ([setup](deploy/phone.md), needs HTTPS)
+- **Looking after it:** backups to a file, Amazon S3, Azure or Google Cloud, activity logs, and an admin page for managing users
 
-![MainUI](https://github.com/JahuUK/localmail-client/blob/main/readmescreenshots/image2.png?raw=true)
+![A conversation with an attachment](readmescreenshots/image2.png)
 
-![General Settings](https://github.com/JahuUK/localmail-client/blob/main/readmescreenshots/image3.png?raw=true)
-
-![Account Settings](https://github.com/JahuUK/localmail-client/blob/main/readmescreenshots/image4.png?raw=true)
-
-### Security
-
-- User passwords hashed with **bcrypt**
-- All emails **encrypted at rest** with AES-256-CBC
-- Mail account credentials (POP3/IMAP/SMTP passwords) **encrypted at rest**
-- Cloud backup credentials **encrypted at rest**
-- Deleted message IDs tracked to prevent re-import after permanent deletion
-- Session-based authentication; sessions invalidated on logout
-- **Remember me** keeps you signed in until you have been away for 30 days, including across restarts and updates
-
----
+<p>
+  <img src="readmescreenshots/image3.png" width="260" alt="The inbox on a phone">
+  <img src="readmescreenshots/image4.png" width="260" alt="The inbox on a phone in dark mode">
+</p>
 
 ## Quick Start
-
-### Docker (Recommended)
-
-The easiest way to get started — no build step required. The image is published on Docker Hub at [`jahuuk/localmail-app`](https://hub.docker.com/r/jahuuk/localmail-app).
 
 **1. Create a `docker-compose.yml`**
 
@@ -93,87 +70,35 @@ docker compose pull
 docker compose up -d
 ```
 
-Data is stored in a Docker named volume (`localmail_data`) — fully self-contained inside Docker. All emails, settings, and account passwords survive updates and container restarts automatically.
+Your mail and settings are in the `localmail_data` volume, so they survive updates and restarts.
 
 **Using Portainer?** See [deploy/README.md](deploy/README.md) for a stack that updates itself when a new version is published.
 
----
-
-### Docker (Build from Source)
-
-If you want to build the image yourself from this repository:
-
-```bash
-git clone <your-repo-url> localmail
-cd localmail
-docker compose up -d --build
-```
-
-Open `docker-compose.yml` and replace the `ENCRYPTION_KEY` and `ADMIN_PASSWORD` placeholders before starting.
-
----
-
-## HTTPS & Reverse Proxy
-
-LocalMail runs on plain HTTP. For secure access put it behind a reverse proxy - and do not make this a public facing app as the admin portal is now fantastically mature as of yet. This is meant for personal/homelab use. I would recommend Caddy for ease of use.
-
----
+**Building it yourself?** Clone this repository, replace the `ENCRYPTION_KEY` and `ADMIN_PASSWORD` placeholders in `docker-compose.yml`, and run `docker compose up -d --build`.
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `5000` | HTTP port the server listens on |
-| `ENCRYPTION_KEY` | Auto-generated | **64-character hex string** used for AES-256 encryption of emails and credentials. Generate with `openssl rand -hex 32`. Stored in `data/.encryption-key` if not provided via environment. |
+| `ENCRYPTION_KEY` | Auto-generated | 64-character hex string that encrypts emails and saved passwords. Stored in `data/.encryption-key` if not provided. |
 | `SESSION_SECRET` | Auto-generated | Signs the login cookies. Stored in `data/.session-secret` if not provided. Changing it signs everyone out. |
 | `ADMIN_USERNAME` | — | Username for the admin account created on first boot. Ignored if users already exist. |
 | `ADMIN_PASSWORD` | — | Password for the admin account created on first boot. Ignored if users already exist. |
 
----
+## Security
 
-## Data Storage
+LocalMail is meant for a home network or a VPN such as Tailscale. **Don't put it on the public internet:** anyone who can open the page can create an account. It serves plain HTTP, so use Tailscale or a reverse proxy such as Caddy if you want HTTPS.
 
-Everything lives in the `data/` directory — no external database required:
+Emails and the passwords for your mail accounts and cloud backups are encrypted on disk (AES-256), and sign-in passwords are hashed with bcrypt. Attachments, saved pictures and settings are not encrypted, so protect the data folder and your backups.
 
-```
-data/
-  users.json                       # User accounts (bcrypt-hashed passwords)
-  .encryption-key                  # Auto-generated key (if ENCRYPTION_KEY env not set)
-  .session-secret                  # Auto-generated login cookie secret (if SESSION_SECRET env not set)
-  sessions.json                    # Who is signed in; safe to delete, but everyone must sign in again
-  users/<user-id>/
-    storage.json                   # Accounts, labels, settings, email rules, backup config
-    emails/<email-id>.json         # Encrypted email files (AES-256-CBC)
-    attachments/<email-id>/        # Attachment files per email
-```
+## Backups
 
----
+Download or restore a backup under Settings, Backup, or schedule one to cloud storage there.
 
-## Backup & Recovery
-
-### Local backup (built-in)
-
-Settings → Backup → **Download Backup** produces a `.zip` of your entire `data/` directory for your user. Restore by uploading that same file from the same panel.
-
-### What a restore does
-
-- It takes effect immediately, and works on a fresh install too, as long as that install uses the same `ENCRYPTION_KEY`. A backup made with a different key is refused and nothing is changed.
-- The data it replaces is kept in `data/before-restore/<user id>/` until the next restore. Delete that folder if you need the space.
-- Unsent and scheduled emails in the backup are held for you to check, because they may already have been sent.
-
-### Cloud backup (built-in)
-
-Settings → Backup → Cloud Backup supports Amazon S3, Azure Blob Storage, and Google Cloud Storage. Set a schedule (daily/weekly/monthly) or trigger manually. Backup history and one-click restore are available from the same panel. All cloud credentials are encrypted at rest.
-
-**Critical:** Always back up your `ENCRYPTION_KEY` (or `data/.encryption-key`) separately from your data. Without it, encrypted emails and account passwords cannot be decrypted.
-
----
-
-## Docker Hub
-
-The official image is published at [`jahuuk/localmail-app`](https://hub.docker.com/r/jahuuk/localmail-app).
-
----
+- **Keep a separate copy of your `ENCRYPTION_KEY`** (or `data/.encryption-key`). Without it, your emails can't be read and a backup can't be restored.
+- A restore replaces your current mailbox straight away. The old one is kept in `data/before-restore/` until the next restore.
+- Unsent and scheduled emails in a backup are held for you to check, as they may already have been sent.
 
 ## License
 
