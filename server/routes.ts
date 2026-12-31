@@ -1107,7 +1107,7 @@ export async function registerRoutes(
     if (typeof body !== "string") return "";
     return body
       .split('<div class="gmail_quote">')[0]
-      .replace(/<[^>]*>/g, " ")
+      .replace(/<[^<>]*>/g, " ")
       .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&")
       .replace(/\s+/g, " ").trim().substring(0, 120);
   };
