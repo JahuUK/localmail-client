@@ -10,7 +10,8 @@ export function serveStatic(app: Express) {
     );
   }
 
-  // Serve hashed assets (JS/CSS/images) with long-lived cache — filenames change on rebuild
+  // Hashed assets (JS/CSS/images) can be cached for good — filenames change on rebuild
+  app.use("/assets", express.static(path.join(distPath, "assets"), { index: false, immutable: true, maxAge: "1y" }));
   app.use(express.static(distPath, { index: false }));
 
   // Always serve index.html with no-cache so browsers pick up the new JS bundle after a redeploy

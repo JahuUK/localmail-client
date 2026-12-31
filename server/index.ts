@@ -1,4 +1,5 @@
 import express, { type Request, Response, NextFunction } from "express";
+import compression from "compression";
 import session from "express-session";
 import { registerRoutes, addLog } from "./routes";
 import { serveStatic } from "./static";
@@ -24,6 +25,8 @@ declare module "express-session" {
     userId?: string;
   }
 }
+
+app.use(compression());
 
 app.use(
   express.json({
@@ -68,11 +71,13 @@ export function log(message: string, source = "express") {
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
+  let errorMessage: string | undefined;
 
+  // Keep only the error text. Response bodies hold people's mail, which must
+  // not end up unencrypted in the container log.
   const originalResJson = res.json;
   res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
+    if (res.statusCode >= 400) errorMessage = bodyJson?.message;
     return originalResJson.apply(res, [bodyJson, ...args]);
   };
 
@@ -80,14 +85,12 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
+      if (errorMessage) logLine += ` :: ${errorMessage}`;
 
       log(logLine);
 
       if (res.statusCode >= 400 && req.session?.userId) {
-        const errMsg = capturedJsonResponse?.message || `HTTP ${res.statusCode}`;
+        const errMsg = errorMessage || `HTTP ${res.statusCode}`;
         const level = res.statusCode >= 500 ? "error" as const : "warn" as const;
         const source = res.statusCode >= 500 ? "Server error" : "Request error";
         addLog(req.session.userId, level, source, `${req.method} ${path} → ${res.statusCode}: ${errMsg}`);

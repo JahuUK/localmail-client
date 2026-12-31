@@ -73,6 +73,20 @@ function isEncrypted(value: string): boolean {
   return /^[0-9a-f]{32}:[0-9a-f]+$/.test(value);
 }
 
+/**
+ * Cheap check for the contents of an email file, which are either encrypted or
+ * JSON starting with "{". isEncrypted() scans the whole text, which took longer
+ * than reading and decrypting it.
+ */
+function isEncryptedFile(raw: string): boolean {
+  return /^[0-9a-f]{32}:/.test(raw);
+}
+
+/** Lets waiting requests run in the middle of a long loop. */
+function yieldToRequests(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
 async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 10);
 }
@@ -289,7 +303,7 @@ export class UserStorage {
         const filePath = join(dir, file);
         const raw = readFileSync(filePath, "utf-8");
         let content: string;
-        if (isEncrypted(raw)) {
+        if (isEncryptedFile(raw)) {
           content = decryptString(raw);
         } else {
           content = raw;
@@ -352,7 +366,7 @@ export class UserStorage {
     if (!existsSync(filePath)) return undefined;
     try {
       const raw = readFileSync(filePath, "utf-8");
-      const content = isEncrypted(raw) ? decryptString(raw) : raw;
+      const content = isEncryptedFile(raw) ? decryptString(raw) : raw;
       return JSON.parse(content);
     } catch {
       return undefined;
@@ -719,6 +733,7 @@ export class UserStorage {
     }
 
     const matching: Email[] = [];
+    let sliceStart = Date.now();
     for (const idx of Array.from(this.emailIndex.values())) {
       // Scope filters
       if (excludeTrash && idx.folder === "trash") continue;
@@ -743,6 +758,10 @@ export class UserStorage {
         let matched = inSubject || inSender || inSnippet || inAccount;
 
         if (!matched && searchBody) {
+          if (Date.now() - sliceStart > 20) {
+            await yieldToRequests();
+            sliceStart = Date.now();
+          }
           const full = this.readEmailFile(idx.id);
           if (full) {
             const bodyText = (full.body || "").replace(/<[^>]+>/g, " ").toLowerCase();
