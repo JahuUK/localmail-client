@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { ConfirmRemove } from "@/components/settings/shared";
 
 function LabelRow({ label, colors, onUpdate, onDelete }: { label: EmailLabel; colors: string[]; onUpdate: (id: string, updates: Partial<EmailLabel>) => void; onDelete: (id: string) => void }) {
   const [editing, setEditing] = useState(false);
@@ -28,14 +29,14 @@ function LabelRow({ label, colors, onUpdate, onDelete }: { label: EmailLabel; co
   };
 
   return (
-    <div className="flex items-center justify-between p-2.5 border border-[#dadce0] rounded-lg bg-white group">
+    <div className="flex items-center justify-between p-2.5 border border-[#dadce0] rounded-lg bg-white">
       <div className="flex items-center gap-3 flex-1 min-w-0">
         <div className="relative">
           <button
             onClick={() => setShowColorPicker(!showColorPicker)}
             className="w-5 h-5 rounded-sm flex-shrink-0 cursor-pointer hover:ring-2 hover:ring-offset-1 hover:ring-[#1a73e8] transition-all"
             style={{ backgroundColor: label.color }}
-            title="Change color"
+            title="Change colour"
             data-testid={`button-label-color-${label.id}`}
           />
           {showColorPicker && (
@@ -55,7 +56,7 @@ function LabelRow({ label, colors, onUpdate, onDelete }: { label: EmailLabel; co
                 <div
                   className="w-6 h-6 rounded-full border-2 border-dashed border-[#dadce0] flex items-center justify-center cursor-pointer hover:border-[#1a73e8] transition-colors overflow-hidden relative"
                   onClick={() => customColorRef.current?.click()}
-                  title="Pick custom color"
+                  title="Pick custom colour"
                   data-testid="button-label-custom-color"
                 >
                   <Plus className="h-3 w-3 text-[#5f6368]" />
@@ -70,7 +71,7 @@ function LabelRow({ label, colors, onUpdate, onDelete }: { label: EmailLabel; co
                     className="absolute inset-0 opacity-0 cursor-pointer"
                   />
                 </div>
-                <span className="text-xs text-[#5f6368]">Custom color</span>
+                <span className="text-xs text-[#5f6368]">Custom colour</span>
               </div>
             </div>
           )}
@@ -99,15 +100,16 @@ function LabelRow({ label, colors, onUpdate, onDelete }: { label: EmailLabel; co
       <div className="flex items-center gap-1">
         <button
           onClick={() => { setEditName(label.name); setEditing(true); }}
-          className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#f1f3f4] text-[#5f6368] transition-all"
-          title="Rename"
+          className="p-2 rounded hover:bg-[#f1f3f4] text-[#5f6368] transition-all"
+          title="Rename" aria-label="Rename"
           data-testid={`button-rename-label-${label.id}`}
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>
         <button
           onClick={() => onDelete(label.id)}
-          className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#f1f3f4] text-[#5f6368] hover:text-red-500 transition-all"
+          className="p-2 rounded hover:bg-[#f1f3f4] text-[#5f6368] hover:text-red-500 transition-all"
+          title="Delete" aria-label="Delete"
           data-testid={`button-delete-label-${label.id}`}
         >
           <Trash2 className="h-3.5 w-3.5" />
@@ -129,6 +131,8 @@ export function LabelsSettings() {
 
   const COLORS = ["#1a73e8", "#16a765", "#f5a623", "#a142f4", "#e37400", "#e91e63", "#4caf50", "#00bcd4", "#795548", "#607d8b"];
 
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const removing = labels.find(x => x.id === removingId);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState("#1a73e8");
 
@@ -177,11 +181,8 @@ export function LabelsSettings() {
   };
 
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h3 className="text-base font-medium text-[#202124] mb-1">Labels</h3>
-        <p className="text-xs text-[#5f6368]">Manage your labels to organize your mail. Click a label name to rename it, or click the color to change it.</p>
-      </div>
+    <div className="space-y-6">
+      <p className="text-xs text-[#5f6368]">An email can have several labels. Click a label&apos;s name to rename it, or its colour to change it.</p>
 
       {/* Existing labels */}
       <div className="space-y-2">
@@ -191,7 +192,7 @@ export function LabelsSettings() {
             label={label}
             colors={COLORS}
             onUpdate={handleUpdate}
-            onDelete={(id) => deleteLabelMutation.mutate(id)}
+            onDelete={setRemovingId}
           />
         ))}
       </div>
@@ -206,7 +207,7 @@ export function LabelsSettings() {
           <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Label name" data-testid="input-settings-label-name" />
         </div>
         <div className="space-y-1.5">
-          <Label className="text-xs text-[#5f6368]">Color</Label>
+          <Label className="text-xs text-[#5f6368]">Colour</Label>
           <div className="flex flex-wrap gap-2 items-center">
             {COLORS.map(c => (
               <button
@@ -216,7 +217,7 @@ export function LabelsSettings() {
                 style={{ backgroundColor: c }}
               />
             ))}
-            <div className="relative w-7 h-7 rounded-full border-2 border-dashed border-[#dadce0] flex items-center justify-center cursor-pointer hover:border-[#1a73e8] transition-colors overflow-hidden" title="Pick custom color" data-testid="button-create-label-custom-color">
+            <div className="relative w-7 h-7 rounded-full border-2 border-dashed border-[#dadce0] flex items-center justify-center cursor-pointer hover:border-[#1a73e8] transition-colors overflow-hidden" title="Pick custom colour" data-testid="button-create-label-custom-color">
               <Plus className="h-3.5 w-3.5 text-[#5f6368]" />
               <input
                 type="color"
@@ -240,6 +241,14 @@ export function LabelsSettings() {
           {createMutation.isPending ? "Creating..." : "Create Label"}
         </Button>
       </div>
+
+      <ConfirmRemove
+        title={removing ? `Delete the label "${removing.name}"?` : null}
+        description="Emails keep their place but lose this label."
+        action="Delete label"
+        onConfirm={() => { if (removing) deleteLabelMutation.mutate(removing.id); }}
+        onClose={() => setRemovingId(null)}
+      />
     </div>
   );
 }

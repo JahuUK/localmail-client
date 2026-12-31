@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { ConfirmRemove } from "@/components/settings/shared";
 
 const FOLDER_COLORS = ["#5f6368", "#1a73e8", "#16a765", "#f5a623", "#a142f4", "#e37400", "#e91e63", "#4caf50", "#00bcd4", "#795548"];
 
@@ -30,14 +31,14 @@ function FolderRow({ folder, onUpdate, onDelete }: { folder: CustomFolder; onUpd
   };
 
   return (
-    <div className="flex items-center justify-between p-2.5 border border-[#dadce0] rounded-lg bg-white group">
+    <div className="flex items-center justify-between p-2.5 border border-[#dadce0] rounded-lg bg-white">
       <div className="flex items-center gap-3 flex-1 min-w-0">
         <div className="relative">
           <button
             onClick={() => setShowColorPicker(!showColorPicker)}
             className="w-5 h-5 rounded-sm flex-shrink-0 cursor-pointer hover:ring-2 hover:ring-offset-1 hover:ring-[#1a73e8] transition-all flex items-center justify-center"
             style={{ backgroundColor: folder.color }}
-            title="Change color"
+            title="Change colour"
             data-testid={`button-folder-color-${folder.id}`}
           >
             <Folder className="w-3 h-3 text-white opacity-70" />
@@ -59,7 +60,7 @@ function FolderRow({ folder, onUpdate, onDelete }: { folder: CustomFolder; onUpd
                 <div
                   className="w-6 h-6 rounded-full border-2 border-dashed border-[#dadce0] flex items-center justify-center cursor-pointer hover:border-[#1a73e8] transition-colors overflow-hidden relative"
                   onClick={() => customColorRef.current?.click()}
-                  title="Pick custom color"
+                  title="Pick custom colour"
                   data-testid="button-folder-custom-color"
                 >
                   <Plus className="h-3 w-3 text-[#5f6368]" />
@@ -72,7 +73,7 @@ function FolderRow({ folder, onUpdate, onDelete }: { folder: CustomFolder; onUpd
                     className="absolute inset-0 opacity-0 cursor-pointer"
                   />
                 </div>
-                <span className="text-xs text-[#5f6368]">Custom color</span>
+                <span className="text-xs text-[#5f6368]">Custom colour</span>
               </div>
             </div>
           )}
@@ -100,8 +101,8 @@ function FolderRow({ folder, onUpdate, onDelete }: { folder: CustomFolder; onUpd
       <div className="flex items-center gap-1 ml-2">
         {!editing && (
           <>
-            <button onClick={() => { setEditName(folder.name); setEditing(true); }} className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Rename"><Pencil className="h-3.5 w-3.5" /></button>
-            <button onClick={() => onDelete(folder.id)} className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#f1f3f4] text-[#5f6368] hover:text-red-500" title="Delete"><Trash2 className="h-3.5 w-3.5" /></button>
+            <button onClick={() => { setEditName(folder.name); setEditing(true); }} className="p-2 rounded hover:bg-[#f1f3f4] text-[#5f6368]" title="Rename" aria-label="Rename"><Pencil className="h-3.5 w-3.5" /></button>
+            <button onClick={() => onDelete(folder.id)} className="p-2 rounded hover:bg-[#f1f3f4] text-[#5f6368] hover:text-red-500" title="Delete" aria-label="Delete" data-testid={`button-delete-folder-${folder.id}`}><Trash2 className="h-3.5 w-3.5" /></button>
           </>
         )}
       </div>
@@ -116,6 +117,8 @@ export function FoldersSettings() {
   const foldersQuery = useQuery<CustomFolder[]>({ queryKey: ["/api/custom-folders"] });
   const folders = foldersQuery.data || [];
 
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const removing = folders.find(x => x.id === removingId);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState("#1a73e8");
   const [showNewColorPicker, setShowNewColorPicker] = useState(false);
@@ -158,11 +161,8 @@ export function FoldersSettings() {
   });
 
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h3 className="text-base font-medium text-[#202124] mb-1">Custom Folders</h3>
-        <p className="text-xs text-[#5f6368]">Create custom folders to organize your emails. Click the colour swatch to change a folder's colour. Drag and drop emails into folders from the sidebar.</p>
-      </div>
+    <div className="space-y-6">
+      <p className="text-xs text-[#5f6368]">An email sits in one folder. Click a folder&apos;s name to rename it, or its colour to change it. On a computer you can drag emails onto folders in the sidebar.</p>
 
       <div className="space-y-2">
         {folders.map(f => (
@@ -170,7 +170,7 @@ export function FoldersSettings() {
             key={f.id}
             folder={f}
             onUpdate={(id, updates) => updateMutation.mutate({ id, updates })}
-            onDelete={(id) => deleteMutation.mutate(id)}
+            onDelete={setRemovingId}
           />
         ))}
         {folders.length === 0 && (
@@ -187,7 +187,7 @@ export function FoldersSettings() {
           <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Folder name" onKeyDown={(e) => { if (e.key === "Enter" && newName.trim()) createMutation.mutate(); }} data-testid="input-folder-name" />
         </div>
         <div className="space-y-1.5">
-          <Label className="text-xs text-[#5f6368]">Color</Label>
+          <Label className="text-xs text-[#5f6368]">Colour</Label>
           <div className="flex items-center gap-2 flex-wrap">
             {FOLDER_COLORS.map(c => (
               <button
@@ -202,7 +202,7 @@ export function FoldersSettings() {
               <div
                 className="w-7 h-7 rounded-full border-2 border-dashed border-[#dadce0] flex items-center justify-center cursor-pointer hover:border-[#1a73e8] transition-colors overflow-hidden relative"
                 onClick={() => newCustomColorRef.current?.click()}
-                title="Pick custom color"
+                title="Pick custom colour"
                 data-testid="button-new-folder-custom-color"
                 style={!FOLDER_COLORS.includes(newColor) ? { backgroundColor: newColor, borderStyle: "solid" } : {}}
               >
@@ -227,6 +227,14 @@ export function FoldersSettings() {
           </Button>
         </div>
       </div>
+
+      <ConfirmRemove
+        title={removing ? `Delete the folder "${removing.name}"?` : null}
+        description="Its emails are kept. You can find them in All Mail."
+        action="Delete folder"
+        onConfirm={() => { if (removing) deleteMutation.mutate(removing.id); }}
+        onClose={() => setRemovingId(null)}
+      />
     </div>
   );
 }

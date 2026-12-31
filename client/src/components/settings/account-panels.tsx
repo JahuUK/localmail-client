@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { AlertCircle, Trash2, RefreshCw, Mail, Pencil, CheckCircle, Loader2, XCircle } from "lucide-react";
+import { AlertCircle, ArrowLeft, Plus, Trash2, RefreshCw, Mail, Pencil, CheckCircle, Loader2, XCircle } from "lucide-react";
 import { format } from "date-fns";
 import type { MailAccount } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useToast } from "@/hooks/use-toast";
+import { ConfirmRemove, SettingsPage } from "@/components/settings/shared";
 import { explainProblem, useCollectionProblems } from "@/lib/collection";
 
 function TestResultBadge({ result }: { result: { success: boolean; message: string } | null }) {
@@ -22,7 +24,11 @@ function TestResultBadge({ result }: { result: { success: boolean; message: stri
   );
 }
 
-export function MyAccountsPanel() {
+export function AccountsPanel() {
+  const [adding, setAdding] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  useBackToClose(adding, () => setAdding(false));
+
   const [testingAccountIds, setTestingAccountIds] = useState<Set<string>>(new Set());
   const [accountTestResults, setAccountTestResults] = useState<Map<string, { success: boolean; message: string }>>(new Map());
 
@@ -55,6 +61,9 @@ export function MyAccountsPanel() {
     queryKey: ["/api/accounts"],
     refetchInterval: 30000,
   });
+
+  const accounts = accountsQuery.data || [];
+  const removing = accounts.find(a => a.id === removingId);
 
   const problems = useCollectionProblems();
 
@@ -170,7 +179,6 @@ export function MyAccountsPanel() {
   };
 
   const fetchAllAccounts = async () => {
-    const accounts = accountsQuery.data || [];
     if (accounts.length === 0) return;
     await Promise.all(accounts.map(a => fetchAccount(a.id)));
   };
@@ -201,28 +209,28 @@ export function MyAccountsPanel() {
     },
   });
 
-  return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h3 className="text-base font-medium text-[#202124] mb-1">Connected Accounts</h3>
-        <p className="text-xs text-[#5f6368]">Manage your existing incoming and outgoing mail server connections.</p>
-      </div>
+  if (adding) return <AddAccount onClose={() => setAdding(false)} />;
 
-      {(accountsQuery.data?.length ?? 0) > 0 && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-sm font-medium text-[#5f6368]">Connected Accounts</h4>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={fetchAllAccounts}
-              disabled={fetchingAccounts.size > 0}
-              data-testid="button-fetch-all"
-            >
-              <RefreshCw className={`h-3 w-3 mr-1 ${fetchingAccounts.size > 0 ? "animate-spin" : ""}`} /> Fetch All
+  return (
+    <SettingsPage
+      title="Accounts"
+      subtitle="The email accounts LocalMail collects from and sends with"
+      action={
+        <>
+          {accounts.length > 0 && (
+            <Button variant="outline" size="sm" onClick={fetchAllAccounts} disabled={fetchingAccounts.size > 0} data-testid="button-fetch-all">
+              <RefreshCw className={`h-3 w-3 mr-1 ${fetchingAccounts.size > 0 ? "animate-spin" : ""}`} /> Fetch all
             </Button>
-          </div>
-          {accountsQuery.data?.map(account => (
+          )}
+          <Button size="sm" onClick={() => setAdding(true)} className="bg-[#0b57d0] hover:bg-[#0842a0] text-white" data-testid="button-show-add-account">
+            <Plus className="h-3 w-3 mr-1" /> Add account
+          </Button>
+        </>
+      }
+    >
+      {accounts.length > 0 && (
+        <div className="space-y-3">
+          {accounts.map(account => (
             <div key={account.id} className="p-3 border border-[#dadce0] rounded-lg bg-white space-y-2">
               {editingAccountId === account.id ? (
                 <div className="space-y-3">
@@ -344,7 +352,8 @@ export function MyAccountsPanel() {
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7 flex-shrink-0 text-red-400 hover:text-red-600 hover:bg-red-50"
-                      onClick={() => deleteMutation.mutate(account.id)}
+                      onClick={() => setRemovingId(account.id)}
+                      aria-label={`Remove ${account.name}`}
                       data-testid={`button-delete-account-${account.id}`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -455,18 +464,26 @@ export function MyAccountsPanel() {
         </div>
       )}
 
-      {(accountsQuery.data?.length ?? 0) === 0 && (
+      {accountsQuery.data?.length === 0 && (
         <div className="text-center py-12 text-[#5f6368]">
           <Mail className="w-10 h-10 mx-auto mb-3 opacity-30" />
           <p className="text-sm font-medium">No accounts yet</p>
-          <p className="text-xs mt-1">Go to "Add Account" to connect your first mail account.</p>
+          <p className="text-xs mt-1">Choose "Add account" above to connect your first one.</p>
         </div>
       )}
-    </div>
+
+      <ConfirmRemove
+        title={removing ? `Remove ${removing.name}?` : null}
+        description={`LocalMail will stop collecting and sending mail for ${removing?.email} and forget its password. Emails already collected are kept.`}
+        action="Remove account"
+        onConfirm={() => { if (removing) deleteMutation.mutate(removing.id); }}
+        onClose={() => setRemovingId(null)}
+      />
+    </SettingsPage>
   );
 }
 
-export function AddAccountPanel() {
+function AddAccount({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [incomingProtocol, setIncomingProtocol] = useState<"pop3" | "imap">("pop3");
@@ -479,8 +496,6 @@ export function AddAccountPanel() {
   const [smtpHost, setSmtpHost] = useState("");
   const [smtpPort, setSmtpPort] = useState("587");
   const [smtpTls, setSmtpTls] = useState(true);
-  const [autoFetchEnabled, setAutoFetchEnabled] = useState(true);
-  const [autoFetchInterval, setAutoFetchInterval] = useState(30);
   const [incomingTestResult, setIncomingTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [smtpTestResult, setSmtpTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -495,17 +510,15 @@ export function AddAccountPanel() {
         smtpHost: smtpHost || undefined,
         smtpPort: smtpPort ? parseInt(smtpPort) : undefined,
         smtpTls,
-        autoFetchEnabled,
-        autoFetchInterval,
+        autoFetchEnabled: true,
+        autoFetchInterval: 30,
       });
       return res.json();
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
       toast({ title: "Account added successfully" });
-      setName(""); setEmail(""); setHost(""); setPort("995"); setUsername(""); setPassword(""); setSmtpHost(""); setSmtpPort("587");
-      setDeleteOnFetch(false); setIncomingTestResult(null); setSmtpTestResult(null);
-      setAutoFetchEnabled(true); setAutoFetchInterval(30);
+      onClose();
     },
     onError: (err: Error) => {
       toast({ title: "Failed to add account", description: err.message, variant: "destructive" });
@@ -545,14 +558,13 @@ export function AddAccountPanel() {
   const canTestSmtp = smtpHost && smtpPort && username && password;
 
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h3 className="text-base font-medium text-[#202124] mb-1">Add New Account</h3>
-        <p className="text-xs text-[#5f6368]">Connect an email account using POP3 or IMAP for incoming mail, and SMTP for sending.</p>
-      </div>
-
+    <SettingsPage
+      title="Add account"
+      subtitle="Use POP3 or IMAP for incoming mail, and SMTP for sending"
+      action={<Button variant="outline" size="sm" onClick={onClose} data-testid="button-cancel-add-account"><ArrowLeft className="h-3 w-3 mr-1" /> All accounts</Button>}
+    >
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <Label className="text-xs text-[#5f6368]">Display Name</Label>
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Work Gmail" data-testid="input-account-name" />
@@ -599,7 +611,7 @@ export function AddAccountPanel() {
               <Input value={port} onChange={(e) => { setPort(e.target.value); setIncomingTestResult(null); }} placeholder={incomingProtocol === "pop3" ? "995" : "993"} data-testid="input-incoming-port" />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs text-[#5f6368]">Username</Label>
               <Input value={username} onChange={(e) => { setUsername(e.target.value); setIncomingTestResult(null); setSmtpTestResult(null); }} placeholder="user@gmail.com" autoComplete="off" data-testid="input-incoming-username" />
@@ -710,10 +722,10 @@ export function AddAccountPanel() {
             style={{ backgroundColor: "#0b57d0" }}
             data-testid="button-add-account"
           >
-            {addMutation.isPending ? "Adding..." : "Add Account"}
+            {addMutation.isPending ? "Adding..." : "Add account"}
           </Button>
         </div>
       </div>
-    </div>
+    </SettingsPage>
   );
 }
