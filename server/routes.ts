@@ -2,7 +2,7 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { globalStorage, verifyPassword, rehashIfNeeded, type UserStorage } from "./storage";
 import { blockTrackingPixels } from "./trackingPixels";
-import { looksLikeHtml } from "@shared/html";
+import { htmlField, pictureAddresses, picturesOf, restorePictureAddresses, startPictures } from "./pictures";
 import { insertMailAccountSchema, composeEmailSchema, composeAttachmentSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
 import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, deleteAttachmentFile, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
@@ -233,6 +233,7 @@ async function downloadAndFile(
       if (created.isUnread && !isFirstCheck) newInInbox.push(created.id);
       maybeSendVacationReply(userId, storage, created, account).catch(() => {});
     }
+    savePictures(storage, created);
     imported++;
     // Yield to the event loop between emails so HTTP requests aren't starved.
     await new Promise(resolve => setImmediate(resolve));
@@ -384,6 +385,7 @@ async function restoreForUser(userId: string, zipPath: string, name: string) {
     for (const account of accounts) forgetDownloadedMessages(account.id);
     await startCollecting(userId);
     applyBackupSchedule(userId);
+    picturesOf(userId).tidy(id => globalStorage.getUserStorage(userId).hasEmail(id));
     addLog(userId, "success", "Backup", `Restored from "${name}". ${result.message}`);
   } else {
     addLog(userId, "error", "Backup", `Restore failed: ${result.message}`);
@@ -480,17 +482,28 @@ async function runManualFetchJob(
   }
 }
 
-/** The email as it may be shown: without its tracking pixels, unless the user allows those. */
-async function withoutTrackers(userId: string, email: Email): Promise<Email> {
+/** Loads the pictures of mail that has just come in or gone out, before anyone opens it. */
+async function savePictures(storage: UserStorage, email: Email) {
+  // Spam stays unanswered: loading its pictures would confirm that the address is in use
+  if (email.folder === "spam" || email.folder === "trash" || !htmlField(email)) return;
+  if ((await storage.getSettings()).savePictures !== false) picturesOf(storage.getUserId()).add(email.id, "arrival");
+}
+
+/** The email as it may be shown: without its tracking pixels, unless the user allows those, and with the state of its pictures. */
+async function prepareForDisplay(userId: string, email: Email): Promise<Email> {
   const settings = await globalStorage.getUserStorage(userId).getSettings();
   // Some senders put their HTML where the plain text belongs, and it is shown as HTML
-  const field = email.bodyHtml ? "bodyHtml" : looksLikeHtml(email.body || "") ? "body" : undefined;
-  if (settings.blockTrackingPixels === false || !field) return email;
-  const { html, count, loadsPictures } = blockTrackingPixels(email[field]!);
-  if (count === 0) return email;
-  addLog(userId, "info", "Privacy", `Blocked ${count} tracking pixel${count !== 1 ? "s" : ""} from ${email.sender.email} — "${email.subject}"`);
-  return { ...email, [field]: html, trackingPixelsBlocked: count, loadsPictures };
+  const field = htmlField(email);
+  if (!field) return email;
+  const result = blockTrackingPixels(email[field]!);
+  const shown: Email = { ...email };
+  if (settings.savePictures !== false) shown.pictures = picturesOf(userId).state(email.id, pictureAddresses(result));
+  if (settings.blockTrackingPixels === false || result.count === 0) return shown;
+  addLog(userId, "info", "Privacy", `Blocked ${result.count} tracking pixel${result.count !== 1 ? "s" : ""} from ${email.sender.email} — "${email.subject}"`);
+  return { ...shown, [field]: result.html, trackingPixelsBlocked: result.count, loadsPictures: !shown.pictures && result.pictures.length > 0 };
 }
+
+const OLDER_PICTURES_DAYS = 90;
 
 export async function registerRoutes(
   httpServer: Server,
@@ -734,7 +747,41 @@ export async function registerRoutes(
     const email = await storage.getEmail(req.params.id);
     if (!email) return res.status(404).json({ message: "Email not found" });
     email.repliedAt = storage.getRepliedAt(email.messageId);
-    res.json(await withoutTrackers(userId, email));
+    res.json(await prepareForDisplay(userId, email));
+  });
+
+  app.get("/api/emails/:id/pictures", requireAuth, async (req, res) => {
+    const email = await getUserStorage(req).getEmail(req.params.id);
+    if (!email) return res.status(404).json({ message: "Email not found" });
+    res.json({ saving: picturesOf(req.session.userId!).isWaiting(email.id) });
+  });
+
+  app.post("/api/emails/:id/pictures", requireAuth, async (req, res) => {
+    const email = await getUserStorage(req).getEmail(req.params.id);
+    if (!email) return res.status(404).json({ message: "Email not found" });
+    picturesOf(req.session.userId!).add(email.id, "asked");
+    res.json({ saving: true });
+  });
+
+  /** A saved copy, and never the original: that would tell the sender that the email is open. */
+  app.get("/api/pictures", requireAuth, (req, res) => {
+    const picture = picturesOf(req.session.userId!).find(String(req.query.url || ""));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (!picture || !existsSync(picture.path)) return res.status(404).setHeader("Cache-Control", "no-store").end();
+    res.setHeader("Content-Type", picture.type);
+    // An SVG opened on its own is a page that could run scripts
+    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.sendFile(resolve(picture.path), { cacheControl: false });
+  });
+
+  app.post("/api/pictures/older", requireAuth, async (req, res) => {
+    const pictures = picturesOf(req.session.userId!);
+    const ids = getUserStorage(req).getEmailIdsSince(Date.now() - OLDER_PICTURES_DAYS * 24 * 60 * 60 * 1000)
+      .filter(id => !pictures.hasSaved(id));
+    for (const id of ids) pictures.add(id, "older");
+    addLog(req.session.userId!, "info", "Pictures", `Saving the pictures of ${ids.length} older email(s)`);
+    res.json({ count: ids.length });
   });
 
   app.get("/api/emails/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
@@ -959,7 +1006,8 @@ export async function registerRoutes(
     const parsed = composeEmailSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.message });
 
-    const { to, subject, body, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor, followUpDays, draftId } = parsed.data;
+    const { to, subject, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor, followUpDays, draftId } = parsed.data;
+    const body = restorePictureAddresses(parsed.data.body);
     if (!accountId) return res.status(400).json({ message: "Choose an account to send from. Nothing was sent." });
     const account = await storage.getAccount(accountId);
     if (!account) return res.status(404).json({ message: "Account not found. Nothing was sent." });
@@ -1020,6 +1068,7 @@ export async function registerRoutes(
     if (draftId && (await storage.getEmail(draftId))?.folder === "drafts") await storage.deleteEmail(draftId);
 
     res.json({ ...email, undoSeconds });
+    savePictures(storage, email);
 
     if (sendTime) {
       addLog(userId, "info", "Compose", `Email to ${to} scheduled for ${sendTime.toISOString()}`);
@@ -1143,7 +1192,7 @@ export async function registerRoutes(
       bcc: bcc ? parseDraftRecipients(bcc) : undefined,
       subject: typeof subject === "string" ? subject || "(no subject)" : "(no subject)",
       snippet: draftSnippet(body),
-      body: typeof body === "string" ? body : "",
+      body: typeof body === "string" ? restorePictureAddresses(body) : "",
       date: new Date().toISOString(),
       isUnread: false,
       isStarred: false,
@@ -1171,7 +1220,7 @@ export async function registerRoutes(
       bcc: bcc ? parseDraftRecipients(bcc) : undefined,
       subject: typeof subject === "string" ? subject || "(no subject)" : "(no subject)",
       snippet: draftSnippet(body),
-      body: typeof body === "string" ? body : "",
+      body: typeof body === "string" ? restorePictureAddresses(body) : "",
       bodyHtml: undefined, // a cancelled scheduled message has one, and it is now out of date
       date: new Date().toISOString(),
       accountEmail: account?.email,
@@ -1570,7 +1619,7 @@ export async function registerRoutes(
           ? ` (only inline images found — file attachments may be missing from this email on the server)`
           : " (no attachments found on server)";
       addLog(userId, "success", "Re-download", `Re-downloaded "${email.subject}"${attMsg}`);
-      res.json({ message: `Email re-downloaded successfully${attMsg}`, email: updated && await withoutTrackers(userId, updated) });
+      res.json({ message: `Email re-downloaded successfully${attMsg}`, email: updated && await prepareForDisplay(userId, updated) });
     } catch (err: any) {
       addLog(userId, "error", "Re-download", `Re-download failed for "${email.subject}": ${err.message}`);
       res.status(500).json({ message: `Re-download failed: ${err.message}` });
@@ -1853,6 +1902,8 @@ export async function registerRoutes(
     globalStorage.getAllUsers().then(users => {
       // Open every mailbox once, so scheduled email goes out without a sign-in.
       for (const user of users) globalStorage.getUserStorage(user.id);
+      startPictures((userId, id) => globalStorage.getUserStorage(userId).getEmail(id),
+        users.map(({ id }) => ({ id, hasEmail: emailId => globalStorage.getUserStorage(id).hasEmail(emailId) })));
       startOutbox(() => globalStorage.getAllActiveStorages());
       startSnoozeTimer(() => globalStorage.getAllActiveStorages());
     }).catch(err => console.error("Could not start sending scheduled email:", err));

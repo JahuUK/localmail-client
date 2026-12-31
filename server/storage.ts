@@ -8,6 +8,7 @@ import { daysFromNow, settlesFollowUp } from "./followUps";
 import { fold, parseSearchQuery } from "@shared/search";
 import { makeSnippet } from "@shared/snippet";
 import { createMatcher, toSearchText, type SearchText } from "./searchText";
+import { picturesOf, removeAllPictures } from "./pictures";
 import { findReplies, groupIntoThreads, parseMessageIds } from "./threads";
 
 const DATA_DIR = "data";
@@ -300,6 +301,7 @@ export class UserStorage {
       darkMode: false,
       mobileShowTagRow: true,
       blockTrackingPixels: true,
+      savePictures: true,
       showTrackingPixelNotice: true,
       confirmExternalLinks: true,
       trustedDomains: [],
@@ -543,6 +545,18 @@ export class UserStorage {
     return new Set(this.messageIdMap.keys());
   }
 
+  hasEmail(id: string): boolean {
+    return this.emailIndex.has(id);
+  }
+
+  /** Mail received or sent since then, newest first, without Trash, Spam and Drafts. */
+  getEmailIdsSince(time: number): string[] {
+    return Array.from(this.emailIndex.values())
+      .filter(e => e.dateMs >= time && !["trash", "spam", "drafts"].includes(e.folder))
+      .sort((a, b) => b.dateMs - a.dateMs)
+      .map(e => e.id);
+  }
+
   getEmailIndexByMessageId(messageId: string): { id: string; hasAttachments: boolean } | undefined {
     if (!messageId) return undefined;
     const emailId = this.messageIdMap.get(messageId);
@@ -694,6 +708,7 @@ export class UserStorage {
     this.searchTexts.delete(id);
     this.links = undefined;
     this.deleteEmailFile(id);
+    picturesOf(this.userId).forget(id);
     try {
       const attDir = join(userAttachmentsDir(this.userId), id);
       if (existsSync(attDir)) rmSync(attDir, { recursive: true });
@@ -862,6 +877,7 @@ export class UserStorage {
       if (this.closed) return;
       for (const id of toDelete) {
         this.deleteEmailFile(id);
+        picturesOf(this.userId).forget(id);
         try {
           const attDir = join(userAttachmentsDir(this.userId), id);
           if (existsSync(attDir)) rmSync(attDir, { recursive: true });
@@ -1523,6 +1539,7 @@ export class GlobalStorage {
     if (existed) {
       this.users.delete(userId);
       this.userStorages.delete(userId);
+      removeAllPictures(userId);
       this.persistUsers();
     }
     return existed;

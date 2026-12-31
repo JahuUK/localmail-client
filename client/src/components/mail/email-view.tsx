@@ -161,7 +161,7 @@ export function EmailView({
     }
     const win = window.open("", "_blank", "width=900,height=700");
     if (!win) return;
-    win.document.write(buildEmailDocument(html || quotableHtml(fullEmail), email.id, fullEmail.attachments, heading, subject));
+    win.document.write(buildEmailDocument(html || quotableHtml(fullEmail), email.id, fullEmail.attachments, fullEmail.pictures, heading, subject));
     win.document.close();
     win.focus();
     // Wait for the pictures, but not for ones that never arrive
@@ -401,7 +401,7 @@ export function EmailView({
       {(fullEmail.trackingPixelsBlocked ?? 0) > 0 && settingsQuery.data?.showTrackingPixelNotice !== false && (
         <div className="flex items-center gap-2 px-4 py-2 bg-[#e8f5e9] border-b border-[#c8e6c9] text-[#2e7d32] text-xs font-medium no-print" data-testid="banner-tracking-blocked">
           <ShieldCheck className="h-3.5 w-3.5 flex-shrink-0" />
-          {fullEmail.trackingPixelsBlocked} tracking pixel{fullEmail.trackingPixelsBlocked !== 1 ? "s" : ""} blocked. {fullEmail.loadsPictures ? "The visible pictures still load from the internet, so the sender may be able to tell from those." : "Nothing else in this email loads from the internet, so the sender can't see that you opened it."}
+          {fullEmail.trackingPixelsBlocked} tracking pixel{fullEmail.trackingPixelsBlocked !== 1 ? "s" : ""} blocked. {fullEmail.pictures ? !fullEmail.pictures.asked && "Opening this email loads nothing from the sender." : fullEmail.loadsPictures ? "The visible pictures still load from the internet, so the sender may be able to tell from those." : "Nothing else in this email loads from the internet, so the sender can't see that you opened it."}
         </div>
       )}
 

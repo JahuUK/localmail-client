@@ -4,6 +4,7 @@
  * ways to write an image that a search through the text would miss. Everything that is
  * not a tracker keeps its exact original text.
  */
+import { firstOfSet } from "@shared/html";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 
 type Node = DefaultTreeAdapterMap["node"];
@@ -189,7 +190,12 @@ function lookOf(el: Element, styles: Styles): Look {
 const atMost = (size: Look["width"], limit: number) => typeof size === "number" && size <= limit;
 const isTiny = ({ width, height }: Look) => atMost(width, 2) && atMost(height, 2);
 
-const imageUrls = (el: Element) => ["src", "srcset", "href", "xlink:href"].map(name => attribute(el, name) || "");
+const imageUrls = (el: Element) => [
+  attribute(el, "src") || "",
+  firstOfSet(attribute(el, "srcset") || ""),
+  attribute(el, "href") || "",
+  attribute(el, "xlink:href") || "",
+];
 
 function isTrackingImage(el: Element, look: Look, insideHidden: boolean): boolean {
   if (isTiny(look) || look.hidden || insideHidden) return true;
@@ -210,14 +216,17 @@ const isTrackingUrl = (url: string) => matches(TRACKING_SERVICES, url);
 export interface BlockResult {
   html: string;
   count: number;
-  /** Whether what is left still loads pictures from the internet, which the sender can notice too. */
-  loadsPictures: boolean;
+  /** Addresses, as written, of the pictures that are left. Loading those tells the sender something too. */
+  pictures: string[];
+  /** What addresses that aren't complete start from. */
+  base?: string;
 }
 
 export function blockTrackingPixels(html: string): BlockResult {
   const cuts: { start: number; end: number; text: string }[] = [];
   let count = 0;
-  let loadsPictures = false;
+  const pictures: string[] = [];
+  let base: string | undefined;
   const cut = (start: number, end: number, text = "") => {
     cuts.push({ start, end, text });
     count++;
@@ -252,6 +261,7 @@ export function blockTrackingPixels(html: string): BlockResult {
   for (const { el, insideHidden } of elements) {
     const location = el.sourceCodeLocation;
     if (!location) continue;
+    if (el.tagName === "base" && /^https?:\/\//i.test(attribute(el, "href") || "")) base ??= attribute(el, "href");
     if (el.tagName === "style") {
       for (const child of el.childNodes) {
         if (!("value" in child) || !child.sourceCodeLocation) continue;
@@ -262,7 +272,7 @@ export function blockTrackingPixels(html: string): BlockResult {
           const d = parseDeclarations(rule.body);
           const tiny = (toPixels(d.get("width")) ?? 9) <= 2 && (toPixels(d.get("height")) ?? 9) <= 2;
           if (!tiny && !urls.some(isTrackingUrl)) {
-            loadsPictures = true;
+            if (!/@font-face/i.test(rule.selector)) pictures.push(...urls.filter(isRemote));
             continue;
           }
           const start = startOffset + rule.start;
@@ -276,7 +286,7 @@ export function blockTrackingPixels(html: string): BlockResult {
     const tag = "startTag" in location && location.startTag ? location.startTag : location;
     if (el.tagName === "img" || el.tagName === "image") {
       if (isTrackingImage(el, look, insideHidden)) cut(tag.startOffset, tag.endOffset);
-      else if (imageUrls(el).some(isRemote)) loadsPictures = true;
+      else pictures.push(...imageUrls(el).filter(isRemote).slice(0, 1));
       continue;
     }
 
@@ -289,7 +299,7 @@ export function blockTrackingPixels(html: string): BlockResult {
       const urls = (name === "style" ? cssUrls(value) : [value]).filter(isRemote);
       if (urls.length === 0) continue;
       if (!unseen && !urls.some(isTrackingUrl)) {
-        loadsPictures = true;
+        pictures.push(...urls);
         continue;
       }
       cut(place.startOffset, place.endOffset,
@@ -305,5 +315,5 @@ export function blockTrackingPixels(html: string): BlockResult {
     position = end;
   }
   kept += html.slice(position);
-  return { html: kept, count, loadsPictures };
+  return { html: kept, count, pictures, base };
 }

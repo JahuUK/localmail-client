@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import ReactDOM from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { quotableHtml } from "@/lib/emailHtml";
+import { quotableHtml, showSavedPictures } from "@/lib/emailHtml";
 import {
   Inbox as InboxIcon, Send, FileText, Trash2, Archive, Search, Star, ArrowLeft, MoreVertical, X,
   Settings, RefreshCw, Mail, Pencil, AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Loader2,
@@ -23,7 +23,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { wrapForwarded } from "@/lib/signature";
+import { FORWARD_CLASS, wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
 import { ConnectionAlert } from "@/components/mail/connection-alert";
@@ -631,7 +631,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
         cc: addresses(draft.cc),
         bcc: addresses(draft.bcc),
         subject: draft.subject === "(no subject)" ? "" : draft.subject,
-        body: draft.bodyHtml || draft.body,
+        body: showSavedPictures(draft.bodyHtml || draft.body, draft.pictures, `.gmail_quote, .${FORWARD_CLASS}`),
         inReplyTo: draft.inReplyTo,
         references: draft.references,
         followUpDays: draft.followUpDays,

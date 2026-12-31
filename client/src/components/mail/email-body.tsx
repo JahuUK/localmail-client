@@ -6,6 +6,7 @@ import { buildEmailDocument, emailHtml, escapeHtml } from "@/lib/emailHtml";
 import { parseMailto, splitLinks } from "@/lib/emailText";
 import type { ComposeDefaults } from "@/lib/mail";
 import { EmailFrame } from "@/components/mail/email-frame";
+import { PicturesNotice } from "@/components/mail/pictures-notice";
 import { LinkConfirmDialog } from "@/components/mail/link-confirm-dialog";
 
 /** The contents of an email, as its sender designed it or as plain text. */
@@ -29,8 +30,8 @@ export function EmailBody({ email, asText = false, onCompose }: {
 
   const html = emailHtml(email);
   const page = useMemo(
-    () => (html && !asText ? buildEmailDocument(html, email.id, email.attachments) : ""),
-    [html, asText, email.id, email.attachments],
+    () => (html && !asText ? buildEmailDocument(html, email.id, email.attachments, email.pictures) : ""),
+    [html, asText, email.id, email.attachments, email.pictures],
   );
 
   const openLink = (href: string): boolean => {
@@ -49,6 +50,7 @@ export function EmailBody({ email, asText = false, onCompose }: {
 
   return (
     <>
+      {page && <PicturesNotice email={email} />}
       {page ? (
         // Senders design HTML mail for a white page, often with dark text and no background of their own
         <div className="email-page" data-testid="email-page">

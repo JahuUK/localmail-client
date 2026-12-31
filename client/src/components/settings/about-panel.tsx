@@ -52,6 +52,7 @@ export function AboutPanel() {
             "Follow-up reminders: be told when nobody has replied to an email you sent",
             "Undo send: 10 seconds to change your mind, or up to 2 minutes if you choose so in Settings",
             "Undo for archive, delete, spam and move",
+            "Pictures are saved when mail arrives, so opening an email no longer tells the sender. You can switch this off under Privacy & security",
             "A signature for each account, which follows the From address",
             "Remember me: stay signed in until you have been away for 30 days, including after updates",
             "A warning when an account stops collecting mail, with the reason and a Check now button",
