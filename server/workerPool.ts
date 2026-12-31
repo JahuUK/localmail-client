@@ -25,6 +25,8 @@ export interface WorkerParseResult {
     folder: string;
     attachments?: Array<{ id: string; filename: string; contentType: string; size: number; cid?: string }>;
     messageId?: string;
+    inReplyTo?: string;
+    references?: string;
     listUnsubscribeUrl?: string;
     listUnsubscribeMail?: string;
     listUnsubscribeOneClick?: boolean;
@@ -119,6 +121,8 @@ async function parseEmail(rawBuf) {
       folder: 'inbox',
       attachments: attMeta.length > 0 ? attMeta : undefined,
       messageId: parsed.messageId || undefined,
+      inReplyTo: parsed.inReplyTo || undefined,
+      references: [].concat(parsed.references || []).join(' ') || undefined,
       ...(unsub.url ? { listUnsubscribeUrl: unsub.url } : {}),
       ...(unsub.mail ? { listUnsubscribeMail: unsub.mail } : {}),
       ...(unsub.oneClick ? { listUnsubscribeOneClick: true } : {}),

@@ -8,7 +8,8 @@ import type { Email, EmailLabel, CustomFolder } from "@shared/schema";
 import { markMatches, parseSearchQuery } from "@shared/search";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { normalizeSubject, FOLDERS, formatEmailDate } from "@/lib/mail";
+import { RepliedIcon } from "@/components/mail/replied";
+import { FOLDERS, formatEmailDate } from "@/lib/mail";
 
 function HighlightText({ text, terms }: { text: string; terms: string[] }) {
   if (terms.length === 0) return <>{text}</>;
@@ -22,7 +23,7 @@ function HighlightText({ text, terms }: { text: string; terms: string[] }) {
 }
 
 export function EmailList({
-  emails,
+  threads,
   isLoading,
   labels,
   onSelect,
@@ -47,27 +48,28 @@ export function EmailList({
   onSelectThread,
   searchQuery = "",
 }: {
-  emails: Email[];
+  /** Conversations, or single messages when conversation view is off */
+  threads: Email[][];
   isLoading: boolean;
   labels: EmailLabel[];
   onSelect: (email: Email) => void;
-  onStar: (id: string) => void;
+  onStar: (thread: Email[]) => void;
   displayDensity: "default" | "comfortable" | "compact";
   showLabels: boolean;
   mobileShowTagRow: boolean;
   selectedIds: Set<string>;
-  onToggleSelect: (id: string) => void;
+  onToggleSelect: (ids: string[]) => void;
   clockFormat: "12h" | "24h";
   conversationView: boolean;
   customFolders: CustomFolder[];
   activeFolder: string;
-  onArchive: (id: string) => void;
-  onDelete: (id: string) => void;
-  onMarkRead: (id: string, isUnread: boolean) => void;
-  onMoveToFolder: (id: string, folder: string) => void;
-  onAddLabel: (emailId: string, labelId: string) => void;
-  onMarkAsSpam: (id: string) => void;
-  onNotSpam: (id: string) => void;
+  onArchive: (ids: string[]) => void;
+  onDelete: (ids: string[]) => void;
+  onMarkRead: (ids: string[], isUnread: boolean) => void;
+  onMoveToFolder: (ids: string[], folder: string) => void;
+  onAddLabel: (ids: string[], labelId: string) => void;
+  onMarkAsSpam: (ids: string[]) => void;
+  onNotSpam: (ids: string[]) => void;
   onBlockSender: (id: string, senderEmail: string, senderName: string) => void;
   onSelectThread: (emails: Email[]) => void;
   searchQuery?: string;
@@ -76,7 +78,7 @@ export function EmailList({
   const rowHeight = displayDensity === "compact" ? "h-8" : displayDensity === "comfortable" ? "h-12" : "h-10";
   const estimatedRowHeight = displayDensity === "compact" ? 32 : displayDensity === "comfortable" ? 48 : 40;
 
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; email: Email } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; thread: Email[] } | null>(null);
   const [ctxSubMenu, setCtxSubMenu] = useState<"folder" | "label" | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
@@ -99,23 +101,6 @@ export function EmailList({
     };
   }, [ctxMenu]);
 
-  const threads = useMemo(() => {
-    if (!conversationView) return emails.map(e => [e]);
-    const map = new Map<string, Email[]>();
-    for (const email of [...emails].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())) {
-      const key = normalizeSubject(email.subject) || email.id;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(email);
-    }
-    const groups = Array.from(map.values());
-    groups.sort((a, b) => {
-      const latestA = Math.max(...a.map(e => new Date(e.date).getTime()));
-      const latestB = Math.max(...b.map(e => new Date(e.date).getTime()));
-      return latestB - latestA;
-    });
-    return groups;
-  }, [emails, conversationView]);
-
   const query = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);
   const fromTerms = [...query.terms, ...query.from];
   const subjectTerms = [...query.terms, ...query.subject];
@@ -134,11 +119,17 @@ export function EmailList({
     ...customFolders.map(cf => ({ id: `custom:${cf.id}`, label: cf.name })),
   ];
 
+  const ctxIds = ctxMenu?.thread.map(e => e.id) || [];
+  const ctxStarred = !!ctxMenu?.thread.some(e => e.isStarred);
+  const ctxUnread = !!ctxMenu?.thread.some(e => e.isUnread);
+  // The person to block is whoever wrote last, not the user's own reply
+  const ctxReceived = ctxMenu?.thread.filter(e => e.folder !== "sent").pop() || ctxMenu?.thread[ctxMenu.thread.length - 1];
+
   if (isLoading) {
     return <div className="flex-1 flex items-center justify-center text-sm text-[#5f6368]">Loading...</div>;
   }
 
-  if (emails.length === 0) {
+  if (threads.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-[#5f6368]">
         <Mail className="h-16 w-16 mb-4 opacity-20" />
@@ -153,6 +144,11 @@ export function EmailList({
         {rowVirtualizer.getVirtualItems().map((virtualItem) => {
           const threadEmails = threads[virtualItem.index];
           const latestEmail = threadEmails[threadEmails.length - 1];
+          const ids = threadEmails.map(e => e.id);
+          const isSelected = ids.every(id => selectedIds.has(id));
+          // About the newest message somebody else wrote, so an unanswered follow-up shows no arrow
+          const repliedAt = (threadEmails.filter(e => e.folder !== "sent").pop() || latestEmail).repliedAt;
+          const isStarred = threadEmails.some(e => e.isStarred);
           const hasUnread = threadEmails.some(e => e.isUnread);
           const hasAttachments = threadEmails.some(e => e.hasAttachments);
           const count = threadEmails.length;
@@ -176,13 +172,11 @@ export function EmailList({
               }}
               draggable={canDrag}
               onDragStart={(e) => {
-                const ids = selectedIds.has(latestEmail.id) && selectedIds.size > 1
-                  ? Array.from(selectedIds)
-                  : [latestEmail.id];
-                e.dataTransfer.setData("application/localmail-ids", JSON.stringify(ids));
+                const dragged = isSelected ? threads.filter(t => t.every(m => selectedIds.has(m.id))) : [threadEmails];
+                e.dataTransfer.setData("application/localmail-ids", JSON.stringify(dragged.flat().map(m => m.id)));
                 e.dataTransfer.effectAllowed = "move";
                 const ghost = document.createElement("div");
-                ghost.textContent = ids.length > 1 ? `${ids.length} conversations` : (latestEmail.subject || "(no subject)");
+                ghost.textContent = dragged.length > 1 ? `${dragged.length} conversations` : (latestEmail.subject || "(no subject)");
                 ghost.style.cssText = "position:absolute;top:-1000px;padding:6px 12px;background:#1a73e8;color:white;border-radius:8px;font-size:13px;font-family:sans-serif;white-space:nowrap;";
                 document.body.appendChild(ghost);
                 e.dataTransfer.setDragImage(ghost, 0, 0);
@@ -190,11 +184,11 @@ export function EmailList({
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setCtxMenu({ x: e.clientX, y: e.clientY, email: latestEmail });
+                setCtxMenu({ x: e.clientX, y: e.clientY, thread: threadEmails });
                 setCtxSubMenu(null);
               }}
               className={`border-b border-[#f0f0f0] cursor-pointer group transition-colors relative ${
-                selectedIds.has(latestEmail.id) ? "bg-[#c2dbff]" : hasUnread ? "bg-white" : "bg-[#f2f2f2]"
+                isSelected ? "bg-[#c2dbff]" : hasUnread ? "bg-white" : "bg-[#f2f2f2]"
               } hover:shadow-[inset_1px_0_0_#dadce0,_inset_-1px_0_0_#dadce0,_0_1px_2px_0_rgba(60,64,67,.3),_0_1px_3px_1px_rgba(60,64,67,.15)] hover:z-10`}
               data-testid={`email-row-${latestEmail.id}`}
             >
@@ -202,16 +196,17 @@ export function EmailList({
               <div className="flex md:hidden items-start px-3 py-3 gap-1">
                 {/* Checkbox */}
                 <label className="flex-shrink-0 -ml-3 -my-3 pl-3 pr-2 py-4" onClick={(e) => e.stopPropagation()}>
-                  <input type="checkbox" checked={selectedIds.has(latestEmail.id)} onChange={() => onToggleSelect(latestEmail.id)} className="block w-[18px] h-[18px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-mobile-${latestEmail.id}`} />
+                  <input type="checkbox" checked={isSelected} onChange={() => onToggleSelect(ids)} className="block w-[18px] h-[18px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-mobile-${latestEmail.id}`} />
                 </label>
                 {/* Content */}
                 <div className="flex-1 min-w-0 space-y-1">
                   {/* Row 1: Sender + Date */}
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className={`text-[15px] truncate leading-snug ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#444746]"}`}>
-                      <HighlightText text={senderDisplay} terms={fromTerms} />
+                    <span className={`text-[15px] min-w-0 flex items-baseline leading-snug ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#444746]"}`}>
+                      <RepliedIcon repliedAt={repliedAt} clockFormat={clockFormat} />
+                      <span className="truncate"><HighlightText text={senderDisplay} terms={fromTerms} /></span>
                       {conversationView && count > 1 && (
-                        <span className={`ml-1.5 text-[12px] font-normal ${hasUnread ? "text-[#444746]" : "text-[#9aa0a6]"}`}>{count}</span>
+                        <span data-testid="text-thread-count" className={`ml-1.5 flex-shrink-0 text-[12px] font-normal ${hasUnread ? "text-[#444746]" : "text-[#9aa0a6]"}`}>{count}</span>
                       )}
                     </span>
                     <span className={`text-[12px] whitespace-nowrap flex-shrink-0 ${hasUnread ? "font-semibold text-[#0b57d0]" : "text-[#9aa0a6]"}`}>
@@ -267,12 +262,12 @@ export function EmailList({
                     })}
                     {/* Star pushed to the right */}
                     <button
-                      onClick={(e) => { e.stopPropagation(); onStar(latestEmail.id); }}
+                      onClick={(e) => { e.stopPropagation(); onStar(threadEmails); }}
                       className="flex-shrink-0 ml-auto -my-3 -mr-3 p-3"
-                      title={latestEmail.isStarred ? "Starred" : "Not starred"}
+                      title={isStarred ? "Starred" : "Not starred"}
                       data-testid={`button-star-mobile-${latestEmail.id}`}
                     >
-                      <Star className={`h-[18px] w-[18px] ${latestEmail.isStarred ? "fill-[#f4b400] text-[#f4b400]" : "text-[#c4c7c5]"}`} />
+                      <Star className={`h-[18px] w-[18px] ${isStarred ? "fill-[#f4b400] text-[#f4b400]" : "text-[#c4c7c5]"}`} />
                     </button>
                   </div>
                   )}
@@ -283,24 +278,25 @@ export function EmailList({
               <div className={`hidden md:flex items-center ${rowHeight} px-2 min-w-0 overflow-hidden`}>
                 {/* Checkbox */}
                 <div className="w-10 flex-shrink-0 flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
-                  <input type="checkbox" checked={selectedIds.has(latestEmail.id)} onChange={() => onToggleSelect(latestEmail.id)} className="w-[18px] h-[18px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-${latestEmail.id}`} />
+                  <input type="checkbox" checked={isSelected} onChange={() => onToggleSelect(ids)} className="w-[18px] h-[18px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-${latestEmail.id}`} />
                 </div>
 
                 {/* Star */}
                 <button
-                  onClick={(e) => { e.stopPropagation(); onStar(latestEmail.id); }}
+                  onClick={(e) => { e.stopPropagation(); onStar(threadEmails); }}
                   className="w-8 flex-shrink-0 flex items-center justify-center"
-                  title={latestEmail.isStarred ? "Starred" : "Not starred"}
+                  title={isStarred ? "Starred" : "Not starred"}
                   data-testid={`button-star-${latestEmail.id}`}
                 >
-                  <Star className={`h-[18px] w-[18px] ${latestEmail.isStarred ? "fill-[#f4b400] text-[#f4b400]" : "text-[#c4c7c5] group-hover:text-[#5f6368]"}`} />
+                  <Star className={`h-[18px] w-[18px] ${isStarred ? "fill-[#f4b400] text-[#f4b400]" : "text-[#c4c7c5] group-hover:text-[#5f6368]"}`} />
                 </button>
 
                 {/* Sender(s) */}
-                <div className={`w-[100px] lg:w-[140px] xl:w-[200px] flex-shrink-0 truncate text-[13px] pl-2 ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#5f6368]"}`}>
-                  <HighlightText text={senderDisplay} terms={fromTerms} />
+                <div className={`w-[100px] lg:w-[140px] xl:w-[200px] flex-shrink-0 flex items-center text-[13px] pl-2 ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#5f6368]"}`}>
+                  <RepliedIcon repliedAt={repliedAt} clockFormat={clockFormat} />
+                  <span className="truncate"><HighlightText text={senderDisplay} terms={fromTerms} /></span>
                   {conversationView && count > 1 && (
-                    <span className="ml-1 text-[11px] text-[#5f6368] font-normal">({count})</span>
+                    <span data-testid="text-thread-count" className="ml-1 flex-shrink-0 text-[11px] text-[#5f6368] font-normal">({count})</span>
                   )}
                 </div>
 
@@ -371,33 +367,36 @@ export function EmailList({
               ? "inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto overscroll-contain rounded-t-2xl py-2 [&_button]:py-3"
               : "rounded-lg py-1 min-w-[190px]"
           }`}
-          style={isMobile ? undefined : { left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 345)) }}
+          style={isMobile ? undefined : { left: Math.min(ctxMenu.x, window.innerWidth - 200), top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 380)) }}
           onClick={(e) => e.stopPropagation()}
           data-testid="context-menu"
         >
-          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onStar(ctxMenu.email.id); setCtxMenu(null); }} data-testid="ctx-star">
-            <Star className="h-4 w-4 flex-shrink-0" />{ctxMenu.email.isStarred ? "Remove star" : "Add star"}
+          {ctxMenu.thread.length > 1 && (
+            <div className="px-4 pt-1.5 pb-2 text-xs text-[#5f6368]" data-testid="ctx-thread-count">Conversation of {ctxMenu.thread.length} messages</div>
+          )}
+          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onStar(ctxMenu.thread); setCtxMenu(null); }} data-testid="ctx-star">
+            <Star className="h-4 w-4 flex-shrink-0" />{ctxStarred ? "Remove star" : "Add star"}
           </button>
-          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onMarkRead(ctxMenu.email.id, !ctxMenu.email.isUnread); setCtxMenu(null); }} data-testid="ctx-read">
-            <MailOpen className="h-4 w-4 flex-shrink-0" />{ctxMenu.email.isUnread ? "Mark as read" : "Mark as unread"}
+          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onMarkRead(ctxIds, !ctxUnread); setCtxMenu(null); }} data-testid="ctx-read">
+            <MailOpen className="h-4 w-4 flex-shrink-0" />{ctxUnread ? "Mark as read" : "Mark as unread"}
           </button>
           <div className="border-t border-[#f0f0f0] my-1" />
           {activeFolder === "spam" ? (
-            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onNotSpam(ctxMenu.email.id); setCtxMenu(null); }} data-testid="ctx-not-spam">
+            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onNotSpam(ctxIds); setCtxMenu(null); }} data-testid="ctx-not-spam">
               <ShieldCheck className="h-4 w-4 flex-shrink-0" />Not spam
             </button>
           ) : (
-            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onArchive(ctxMenu.email.id); setCtxMenu(null); }} data-testid="ctx-archive">
+            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onArchive(ctxIds); setCtxMenu(null); }} data-testid="ctx-archive">
               <Archive className="h-4 w-4 flex-shrink-0" />Archive
             </button>
           )}
           {activeFolder !== "spam" && (
-            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onMarkAsSpam(ctxMenu.email.id); setCtxMenu(null); }} data-testid="ctx-spam">
+            <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onMarkAsSpam(ctxIds); setCtxMenu(null); }} data-testid="ctx-spam">
               <AlertCircle className="h-4 w-4 flex-shrink-0" />Mark as spam
             </button>
           )}
-          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onDelete(ctxMenu.email.id); setCtxMenu(null); }} data-testid="ctx-delete">
-            <Trash2 className="h-4 w-4 flex-shrink-0" />Move to Trash
+          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5" onClick={() => { onDelete(ctxIds); setCtxMenu(null); }} data-testid="ctx-delete">
+            <Trash2 className="h-4 w-4 flex-shrink-0" />{activeFolder === "trash" ? "Delete forever" : "Move to Trash"}
           </button>
           <div className="border-t border-[#f0f0f0] my-1" />
           <div className="relative" onMouseEnter={isMobile ? undefined : () => setCtxSubMenu("folder")} onMouseLeave={isMobile ? undefined : () => setCtxSubMenu(null)}>
@@ -408,7 +407,7 @@ export function EmailList({
             {ctxSubMenu === "folder" && (
               <div className={isMobile ? "pl-6 bg-[#f6f8fc]" : `absolute ${ctxMenu.x > window.innerWidth - 400 ? "right-full" : "left-full"} bottom-0 max-h-[60vh] overflow-y-auto bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 min-w-[150px] z-50`}>
                 {allFolders.map(f => (
-                  <button key={f.id} className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] text-sm" onClick={() => { onMoveToFolder(ctxMenu.email.id, f.id); setCtxMenu(null); }}>
+                  <button key={f.id} className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] text-sm" onClick={() => { onMoveToFolder(ctxIds, f.id); setCtxMenu(null); }}>
                     {f.label}
                   </button>
                 ))}
@@ -424,7 +423,7 @@ export function EmailList({
               {ctxSubMenu === "label" && (
                 <div className={isMobile ? "pl-6 bg-[#f6f8fc]" : `absolute ${ctxMenu.x > window.innerWidth - 400 ? "right-full" : "left-full"} bottom-0 max-h-[60vh] overflow-y-auto bg-white border border-[#dadce0] rounded-lg shadow-xl py-1 min-w-[150px] z-50`}>
                   {labels.map(l => (
-                    <button key={l.id} className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5 text-sm" onClick={() => { onAddLabel(ctxMenu.email.id, l.id); setCtxMenu(null); }}>
+                    <button key={l.id} className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5 text-sm" onClick={() => { onAddLabel(ctxIds, l.id); setCtxMenu(null); }}>
                       <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: l.color }} />
                       {l.name}
                     </button>
@@ -434,7 +433,7 @@ export function EmailList({
             </div>
           )}
           <div className="border-t border-[#f0f0f0] my-1" />
-          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5 text-[#c5221f]" onClick={() => { onBlockSender(ctxMenu.email.id, ctxMenu.email.sender.email, ctxMenu.email.sender.name); setCtxMenu(null); }} data-testid="ctx-block-sender">
+          <button className="w-full text-left px-4 py-2 hover:bg-[#f1f3f4] flex items-center gap-2.5 text-[#c5221f]" onClick={() => { if (ctxReceived) onBlockSender(ctxReceived.id, ctxReceived.sender.email, ctxReceived.sender.name); setCtxMenu(null); }} data-testid="ctx-block-sender">
             <Ban className="h-4 w-4 flex-shrink-0" />Block sender
           </button>
         </div>

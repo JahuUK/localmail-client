@@ -6,6 +6,7 @@ import { createHash, createCipheriv, createDecipheriv, randomBytes } from "crypt
 import bcrypt from "bcryptjs";
 import { fold, parseSearchQuery } from "@shared/search";
 import { createMatcher, toSearchText, type SearchText } from "./searchText";
+import { findReplies, groupIntoThreads, parseMessageIds } from "./threads";
 
 const DATA_DIR = "data";
 const USERS_FILE = join(DATA_DIR, "users.json");
@@ -152,6 +153,8 @@ interface EmailIndex {
   trashedAt?: string;
   spammedAt?: string;
   messageId?: string;
+  inReplyTo?: string;
+  refs?: string[];
   sendStatus?: "sending" | "sent" | "failed";
   sendError?: string;
   scheduledFor?: string;
@@ -177,6 +180,8 @@ function toIndexEntry(email: Email): EmailIndex {
     trashedAt: email.trashedAt,
     spammedAt: email.spammedAt,
     messageId: email.messageId,
+    inReplyTo: email.inReplyTo,
+    refs: parseMessageIds(email.references, email.inReplyTo),
     sendStatus: email.sendStatus,
     sendError: email.sendError,
     scheduledFor: email.scheduledFor,
@@ -190,6 +195,13 @@ const SEARCHED_FIELDS: (keyof Email)[] = ["sender", "to", "cc", "bcc", "subject"
 
 /** How long to leave the app alone after a start before reading every email for search. */
 const SEARCH_PREPARE_DELAY_MS = 10_000;
+
+interface PageOptions {
+  page?: number;
+  limit?: number;
+  /** Count and page by conversation, so that every message of a listed one is on its page */
+  byThread?: boolean;
+}
 
 interface UserMeta {
   accounts: Record<string, MailAccount>;
@@ -225,6 +237,7 @@ function userAttachmentsDir(userId: string): string {
 export class UserStorage {
   private emailIndex: Map<string, EmailIndex>;
   private searchTexts = new Map<string, SearchText>();
+  private links?: { threadIds: Map<string, string>; replies: Map<string, number> };
   private messageIdMap: Map<string, string>;
   private accounts: Map<string, MailAccount>;
   private labels: Map<string, EmailLabel>;
@@ -527,7 +540,45 @@ export class UserStorage {
     return results;
   }
 
-  async getEmails(folder?: string, opts?: { page?: number; limit?: number }): Promise<{ emails: Email[]; total: number }> {
+  /** How emails relate to each other. Kept until mail arrives, goes or changes. */
+  private getLinks() {
+    if (!this.links) {
+      const entries = Array.from(this.emailIndex.values());
+      const own = Array.from(this.accounts.values()).map(a => a.email);
+      this.links = { threadIds: groupIntoThreads(entries, own), replies: findReplies(entries, own) };
+    }
+    return this.links;
+  }
+
+  /** When the user last replied to this email, if they did. */
+  getRepliedAt(messageId?: string): string | undefined {
+    const time = messageId && this.getLinks().replies.get(messageId);
+    return time ? new Date(time).toISOString() : undefined;
+  }
+
+  private toListed({ refs, inReplyTo, ...idx }: EmailIndex): Email {
+    return {
+      ...idx,
+      body: "",
+      labels: idx.labels || [],
+      threadId: this.getLinks().threadIds.get(idx.id),
+      repliedAt: this.getRepliedAt(idx.messageId),
+    };
+  }
+
+  /** One page of entries that are already sorted newest first. */
+  private toPage(entries: EmailIndex[], opts?: PageOptions): { emails: Email[]; total: number } {
+    const limit = opts?.limit || 0;
+    const start = (Math.max(1, opts?.page || 1) - 1) * limit;
+    if (limit <= 0) return { emails: entries.map(e => this.toListed(e)), total: entries.length };
+    if (!opts?.byThread) return { emails: entries.slice(start, start + limit).map(e => this.toListed(e)), total: entries.length };
+    const { threadIds } = this.getLinks();
+    const newestFirst = Array.from(new Set(entries.map(e => threadIds.get(e.id))));
+    const onPage = new Set(newestFirst.slice(start, start + limit));
+    return { emails: entries.filter(e => onPage.has(threadIds.get(e.id))).map(e => this.toListed(e)), total: newestFirst.length };
+  }
+
+  async getEmails(folder?: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
     let entries = Array.from(this.emailIndex.values());
     if (folder === "starred") {
       entries = entries.filter(e => e.isStarred && e.folder !== "trash" && e.folder !== "spam");
@@ -537,30 +588,14 @@ export class UserStorage {
       entries = entries.filter(e => e.folder === folder);
     }
     entries.sort((a, b) => b.dateMs - a.dateMs);
-    const total = entries.length;
-    if (opts?.limit && opts.limit > 0) {
-      const page = Math.max(1, opts.page || 1);
-      entries = entries.slice((page - 1) * opts.limit, page * opts.limit);
-    }
-    return {
-      emails: entries.map(idx => ({ ...idx, body: "", labels: idx.labels || [] })),
-      total,
-    };
+    return this.toPage(entries, opts);
   }
 
-  async getEmailsByLabel(labelId: string, opts?: { page?: number; limit?: number }): Promise<{ emails: Email[]; total: number }> {
-    let entries = Array.from(this.emailIndex.values())
+  async getEmailsByLabel(labelId: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
+    const entries = Array.from(this.emailIndex.values())
       .filter(e => e.labels?.includes(labelId) && e.folder !== "trash" && e.folder !== "spam");
     entries.sort((a, b) => b.dateMs - a.dateMs);
-    const total = entries.length;
-    if (opts?.limit && opts.limit > 0) {
-      const page = Math.max(1, opts.page || 1);
-      entries = entries.slice((page - 1) * opts.limit, page * opts.limit);
-    }
-    return {
-      emails: entries.map(idx => ({ ...idx, body: "", labels: idx.labels || [] })),
-      total,
-    };
+    return this.toPage(entries, opts);
   }
 
   async getEmail(id: string): Promise<Email | undefined> {
@@ -577,6 +612,7 @@ export class UserStorage {
     }
     this.writeEmailFile(id, newEmail);
     this.emailIndex.set(id, toIndexEntry(newEmail));
+    this.links = undefined;
     if (email.messageId) this.messageIdMap.set(email.messageId, id);
     return newEmail;
   }
@@ -595,6 +631,8 @@ export class UserStorage {
         if (key in updates) Object.assign(idx, { [key]: entry[key] });
       }
       if ("date" in updates) idx.dateMs = entry.dateMs;
+      if ("inReplyTo" in updates || "references" in updates) idx.refs = entry.refs;
+      if (Object.keys(updates).some(key => !["isUnread", "isStarred", "labels"].includes(key))) this.links = undefined;
       if ("attachments" in updates) idx.hasAttachments = entry.hasAttachments;
     }
     return updated;
@@ -612,6 +650,7 @@ export class UserStorage {
     }
     this.emailIndex.delete(id);
     this.searchTexts.delete(id);
+    this.links = undefined;
     this.deleteEmailFile(id);
     try {
       const attDir = join(userAttachmentsDir(this.userId), id);
@@ -660,6 +699,7 @@ export class UserStorage {
       if (updates.spammedAt !== undefined) idx.spammedAt = updates.spammedAt;
       validIds.push(id);
     }
+    if (updates.folder !== undefined) this.links = undefined;
     // Write files to disk in background after index is updated
     setImmediate(() => {
       for (const id of validIds) {
@@ -695,6 +735,7 @@ export class UserStorage {
       this.emailIndex.delete(id);
       this.searchTexts.delete(id);
     }
+    this.links = undefined;
     // Flush to disk in background — response is already on its way
     setImmediate(() => {
       for (const id of toTrash) {
@@ -832,22 +873,14 @@ export class UserStorage {
       matching.push(idx);
     }
     matching.sort((a, b) => b.dateMs - a.dateMs);
-    return matching.map(idx => ({ ...idx, body: "", labels: idx.labels || [] }));
+    return matching.map(idx => this.toListed(idx));
   }
 
-  async getEmailsByAccount(accountEmail: string, opts?: { page?: number; limit?: number }): Promise<{ emails: Email[]; total: number }> {
-    let entries = Array.from(this.emailIndex.values())
+  async getEmailsByAccount(accountEmail: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
+    const entries = Array.from(this.emailIndex.values())
       .filter(e => e.accountEmail === accountEmail && e.folder !== "trash" && e.folder !== "spam");
     entries.sort((a, b) => b.dateMs - a.dateMs);
-    const total = entries.length;
-    if (opts?.limit && opts.limit > 0) {
-      const page = Math.max(1, opts.page || 1);
-      entries = entries.slice((page - 1) * opts.limit, page * opts.limit);
-    }
-    return {
-      emails: entries.map(idx => ({ ...idx, body: "", labels: idx.labels || [] })),
-      total,
-    };
+    return this.toPage(entries, opts);
   }
 
   async getLabels(): Promise<EmailLabel[]> {
@@ -915,6 +948,7 @@ export class UserStorage {
       autoFetchInterval: account.autoFetchInterval ?? 30,
     };
     this.accounts.set(id, newAccount);
+    this.links = undefined;
     this.scheduleMetaSave();
     return this.decryptAccountPasswords(newAccount);
   }
@@ -931,6 +965,7 @@ export class UserStorage {
     }
     const updated = { ...account, ...encryptedUpdates, id };
     this.accounts.set(id, updated);
+    this.links = undefined;
     this.scheduleMetaSave();
     return this.decryptAccountPasswords(updated);
   }
