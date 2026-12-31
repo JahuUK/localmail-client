@@ -14,6 +14,7 @@ export interface WorkerParseResult {
   email: {
     sender: { name: string; email: string };
     to: Array<{ name: string; email: string }>;
+    cc?: Array<{ name: string; email: string }>;
     subject: string;
     snippet: string;
     body: string;
@@ -77,9 +78,10 @@ async function parseEmail(rawBuf) {
   const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(rawBuf);
   const parsed = await simpleParser(buf);
   const senderAddr = parsed.from && parsed.from.value && parsed.from.value[0];
-  const toList = parsed.to
-    ? (Array.isArray(parsed.to) ? parsed.to : [parsed.to]).flatMap(t => t.value || [])
-    : [];
+  const addressList = (field) => (field ? [].concat(field) : [])
+    .flatMap(f => f.value || [])
+    .map(a => ({ name: a.name || a.address || '', email: a.address || '' }));
+  const ccList = addressList(parsed.cc);
   const bodyText = parsed.text || (parsed.html ? parsed.html.replace(/<[^>]+>/g, '') : '') || '';
   const htmlLower = (parsed.html || '').toLowerCase();
   const rawAtts = [];
@@ -115,7 +117,8 @@ async function parseEmail(rawBuf) {
   return {
     email: {
       sender: { name: (senderAddr && (senderAddr.name || senderAddr.address)) || 'Unknown', email: (senderAddr && senderAddr.address) || '' },
-      to: toList.map(a => ({ name: a.name || a.address || '', email: a.address || '' })),
+      to: addressList(parsed.to),
+      cc: ccList.length > 0 ? ccList : undefined,
       subject: parsed.subject || '(no subject)',
       snippet: bodyText.substring(0, 150).replace(/\\n/g, ' '),
       body: bodyText,

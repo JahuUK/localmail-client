@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Trash2, ArrowLeft, Settings, Mail, Pencil, Tag, ChevronRight, Code, Folder, Sun, Shield,
   HardDrive, ShieldCheck, Bell, Palmtree, Info, PlusCircle, Smartphone,
@@ -18,14 +18,21 @@ import { LabelsSettings } from "@/components/settings/labels-settings";
 import { LogsPanel } from "@/components/settings/logs-panel";
 import { RulesSettings } from "@/components/settings/rules-settings";
 
-export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
-  const [activeTab, setActiveTab] = useState<
-    "appearance" | "notifications" | "vacation" | "composing" |
-    "accounts" | "add-account" | "rules" | "labels" | "folders" |
-    "storage" | "backup" | "logs" | "security" | "mobile" | "about"
-  >("appearance");
+export type SettingsTab =
+  "appearance" | "notifications" | "vacation" | "composing" |
+  "accounts" | "add-account" | "rules" | "labels" | "folders" |
+  "storage" | "backup" | "logs" | "security" | "mobile" | "about";
+
+/** openOn: go straight to this page, instead of the one last looked at. */
+export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; onOpenChange: (v: boolean) => void; openOn?: SettingsTab | null }) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
   const [mobileShowContent, setMobileShowContent] = useState(false);
   const isMobile = useIsMobile();
+  useEffect(() => {
+    if (!open || !openOn) return;
+    setActiveTab(openOn);
+    setMobileShowContent(true);
+  }, [open, openOn]);
   useBackToClose(open && isMobile && mobileShowContent, () => setMobileShowContent(false));
 
   const GROUPS = [
