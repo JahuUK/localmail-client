@@ -5,22 +5,20 @@ import {
   MailOpen, ShieldCheck, Ban,
 } from "lucide-react";
 import type { Email, EmailLabel, CustomFolder } from "@shared/schema";
+import { markMatches, parseSearchQuery } from "@shared/search";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { SwipeRow, type SwipeAction } from "@/components/mail/swipe-row";
 import { RepliedIcon } from "@/components/mail/replied";
 import { FOLDERS, formatEmailDate } from "@/lib/mail";
 
-function HighlightText({ text, query }: { text: string; query: string }) {
-  if (!query || !query.trim()) return <>{text}</>;
-  const q = query.trim().toLowerCase();
-  const idx = text.toLowerCase().indexOf(q);
-  if (idx === -1) return <>{text}</>;
+function HighlightText({ text, terms }: { text: string; terms: string[] }) {
+  if (terms.length === 0) return <>{text}</>;
   return (
     <>
-      {text.slice(0, idx)}
-      <mark className="bg-[#fff2a8] text-inherit rounded-sm px-0 font-semibold">{text.slice(idx, idx + q.length)}</mark>
-      <HighlightText text={text.slice(idx + q.length)} query={query} />
+      {markMatches(text, terms).map((piece, i) => piece.match
+        ? <mark key={i} className="bg-[#fff2a8] text-inherit rounded-sm px-0 font-semibold">{piece.text}</mark>
+        : piece.text)}
     </>
   );
 }
@@ -103,6 +101,10 @@ export function EmailList({
       document.removeEventListener("keydown", onKey);
     };
   }, [ctxMenu]);
+
+  const query = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);
+  const fromTerms = [...query.terms, ...query.from];
+  const subjectTerms = [...query.terms, ...query.subject];
 
   const parentRef = useRef<HTMLDivElement>(null);
   const rowVirtualizer = useVirtualizer({
@@ -220,7 +222,7 @@ export function EmailList({
                   <div className="flex items-baseline justify-between gap-2">
                     <span className={`text-[15px] min-w-0 flex items-baseline leading-snug ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#444746]"}`}>
                       <RepliedIcon repliedAt={repliedAt} clockFormat={clockFormat} />
-                      <span className="truncate"><HighlightText text={senderDisplay} query={searchQuery} /></span>
+                      <span className="truncate"><HighlightText text={senderDisplay} terms={fromTerms} /></span>
                       {conversationView && count > 1 && (
                         <span data-testid="text-thread-count" className={`ml-1.5 flex-shrink-0 text-[12px] font-normal ${hasUnread ? "text-[#444746]" : "text-[#9aa0a6]"}`}>{count}</span>
                       )}
@@ -240,11 +242,11 @@ export function EmailList({
                     {latestEmail.sendStatus === "failed" && (
                       <span className="inline-flex items-center mr-1.5 px-1.5 py-0 rounded text-[10px] font-medium bg-[#fce8e6] text-[#c5221f] border border-[#f5c6c2]">Send failed</span>
                     )}
-                    <HighlightText text={latestEmail.subject || "(no subject)"} query={searchQuery} />
+                    <HighlightText text={latestEmail.subject || "(no subject)"} terms={subjectTerms} />
                   </div>
                   {/* Row 3: Snippet (standalone full-width line) */}
                   <div className="text-[12.5px] text-[#9aa0a6] truncate leading-snug flex items-center gap-1.5">
-                    <span className="truncate"><HighlightText text={latestEmail.snippet || ""} query={searchQuery} /></span>
+                    <span className="truncate"><HighlightText text={latestEmail.snippet || ""} terms={query.terms} /></span>
                     {hasAttachments && <Paperclip className="h-3 w-3 flex-shrink-0" />}
                   </div>
                   {/* Row 4: Labels / account tag + Star (shown only when mobileShowTagRow is on) */}
@@ -312,7 +314,7 @@ export function EmailList({
                 {/* Sender(s) */}
                 <div className={`w-[100px] lg:w-[140px] xl:w-[200px] flex-shrink-0 flex items-center text-[13px] pl-2 ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#5f6368]"}`}>
                   <RepliedIcon repliedAt={repliedAt} clockFormat={clockFormat} />
-                  <span className="truncate"><HighlightText text={senderDisplay} query={searchQuery} /></span>
+                  <span className="truncate"><HighlightText text={senderDisplay} terms={fromTerms} /></span>
                   {conversationView && count > 1 && (
                     <span data-testid="text-thread-count" className="ml-1 flex-shrink-0 text-[11px] text-[#5f6368] font-normal">({count})</span>
                   )}
@@ -342,7 +344,7 @@ export function EmailList({
                     </span>
                   )}
                   <span className={`truncate text-[13px] ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#5f6368]"}`}>
-                    <HighlightText text={latestEmail.subject || ""} query={searchQuery} />
+                    <HighlightText text={latestEmail.subject || ""} terms={subjectTerms} />
                   </span>
                   {showLabels && latestEmail.labels && latestEmail.labels.length > 0 && latestEmail.labels.map(lId => {
                     const lbl = getLabelById(lId);
@@ -354,7 +356,7 @@ export function EmailList({
                       </span>
                     );
                   })}
-                  <span className="text-[13px] text-[#5f6368] truncate font-normal">{" "}&mdash; {latestEmail.snippet}</span>
+                  <span className="text-[13px] text-[#5f6368] truncate font-normal">{" "}&mdash; <HighlightText text={latestEmail.snippet || ""} terms={query.terms} /></span>
                 </div>
 
                 {/* Attachment indicator */}

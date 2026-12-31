@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync, renam
 import { dirname, join } from "path";
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
+import { fold, parseSearchQuery } from "@shared/search";
+import { createMatcher, toSearchText, type SearchText } from "./searchText";
 import { findReplies, groupIntoThreads, parseMessageIds } from "./threads";
 
 const DATA_DIR = "data";
@@ -188,6 +190,12 @@ function toIndexEntry(email: Email): EmailIndex {
   };
 }
 
+/** Changing any of these changes what a search finds. */
+const SEARCHED_FIELDS: (keyof Email)[] = ["sender", "to", "cc", "bcc", "subject", "snippet", "body", "bodyHtml", "attachments"];
+
+/** How long to leave the app alone after a start before reading every email for search. */
+const SEARCH_PREPARE_DELAY_MS = 10_000;
+
 interface PageOptions {
   page?: number;
   limit?: number;
@@ -228,6 +236,7 @@ function userAttachmentsDir(userId: string): string {
 
 export class UserStorage {
   private emailIndex: Map<string, EmailIndex>;
+  private searchTexts = new Map<string, SearchText>();
   private links?: { threadIds: Map<string, string>; replies: Map<string, number> };
   private messageIdMap: Map<string, string>;
   private accounts: Map<string, MailAccount>;
@@ -397,6 +406,7 @@ export class UserStorage {
   close(): void {
     this.flush();
     this.closed = true;
+    this.searchTexts.clear();
   }
 
   /** Writes any pending settings change now. */
@@ -612,6 +622,7 @@ export class UserStorage {
     if (!email) return undefined;
     const updated = { ...email, ...updates, id };
     this.writeEmailFile(id, updated);
+    if (SEARCHED_FIELDS.some(field => field in updates)) this.searchTexts.delete(id);
     const idx = this.emailIndex.get(id);
     if (idx) {
       // Only the updated fields: a bulk change may be in the index but not on disk yet.
@@ -638,6 +649,7 @@ export class UserStorage {
       this.scheduleMetaSave();
     }
     this.emailIndex.delete(id);
+    this.searchTexts.delete(id);
     this.links = undefined;
     this.deleteEmailFile(id);
     try {
@@ -721,6 +733,7 @@ export class UserStorage {
       const idx = this.emailIndex.get(id);
       if (idx?.messageId) this.deletedMessageIds.add(idx.messageId);
       this.emailIndex.delete(id);
+      this.searchTexts.delete(id);
     }
     this.links = undefined;
     // Flush to disk in background — response is already on its way
@@ -779,30 +792,43 @@ export class UserStorage {
     return this.updateEmail(emailId, { labels });
   }
 
+  private getSearchText(idx: EmailIndex): SearchText {
+    const known = this.searchTexts.get(idx.id);
+    if (known) return known;
+    const email = this.readEmailFile(idx.id);
+    const text = toSearchText(email || { ...idx, body: "" });
+    if (email && !this.closed) this.searchTexts.set(idx.id, text);
+    return text;
+  }
+
+  /** Reads every email once, so that the first search does not have to. */
+  async prepareSearch(): Promise<void> {
+    for (const idx of Array.from(this.emailIndex.values())) {
+      if (this.closed) return;
+      if (this.searchTexts.has(idx.id) || !this.emailIndex.has(idx.id)) continue;
+      this.getSearchText(idx);
+      await yieldToRequests();
+    }
+  }
+
   async searchEmails(opts: {
     query: string;
     folder?: string;
     label?: string;
     account?: string;
-    excludeTrash?: boolean;
+    /** Every folder except Trash and Spam, unless `folder` is one of those. */
+    allMail?: boolean;
     hasAttachment?: boolean;
     unreadOnly?: boolean;
     starredOnly?: boolean;
     dateRange?: string;
-    searchBody?: boolean;
   }): Promise<Email[]> {
-    const { folder, label, account, excludeTrash, hasAttachment, unreadOnly, starredOnly, dateRange, searchBody } = opts;
-
-    // Parse keyword operators out of the query
-    let rawQuery = opts.query;
-    let fromFilter = "";
-    let subjectFilter = "";
-    rawQuery = rawQuery.replace(/\bfrom:(\S+)/gi, (_, v) => { fromFilter = v.toLowerCase(); return ""; });
-    rawQuery = rawQuery.replace(/\bsubject:(\S+)/gi, (_, v) => { subjectFilter = v.toLowerCase(); return ""; });
-    if (/\bhas:attachment\b/i.test(rawQuery)) {
-      rawQuery = rawQuery.replace(/\bhas:attachment\b/gi, "").trim();
-    }
-    const q = rawQuery.trim().toLowerCase();
+    const { folder, label, account, allMail, unreadOnly, starredOnly, dateRange } = opts;
+    const query = parseSearchQuery(opts.query);
+    const hasAttachment = opts.hasAttachment || query.hasAttachment;
+    const hasText = [query.terms, query.from, query.to, query.subject, query.filename].some(t => t.length > 0);
+    const matches = createMatcher(query, new Set(Array.from(this.accounts.values()).map(a => a.email.toLowerCase())));
+    const labelNames = new Map(Array.from(this.labels.values()).map(l => [l.id, fold(l.name)]));
 
     // Date range cutoff
     let fromDate: Date | null = null;
@@ -814,50 +840,40 @@ export class UserStorage {
       else if (dateRange === "1y") fromDate.setFullYear(fromDate.getFullYear() - 1);
     }
 
-    const matching: Email[] = [];
+    // Searches the same emails that the folder, label or account lists
+    const inView = (idx: EmailIndex): boolean => {
+      if (folder && idx.folder === folder) return true;
+      const binned = idx.folder === "trash" || idx.folder === "spam";
+      if (allMail) return !binned;
+      if (label) return !binned && !!idx.labels?.includes(label);
+      if (account) return !binned && idx.accountEmail === account;
+      if (folder === "starred") return !binned && idx.isStarred;
+      if (folder === "all") return !binned;
+      return !folder;
+    };
+
+    const matching: EmailIndex[] = [];
     let sliceStart = Date.now();
     for (const idx of Array.from(this.emailIndex.values())) {
-      // Scope filters
-      if (excludeTrash && idx.folder === "trash") continue;
-      if (folder && idx.folder !== folder) continue;
-      if (label && !(idx.labels || []).includes(label)) continue;
-      if (account && idx.accountEmail !== account) continue;
-
-      // Attribute filters
+      if (!inView(idx)) continue;
       if (hasAttachment && !idx.hasAttachments) continue;
       if (unreadOnly && !idx.isUnread) continue;
       if (starredOnly && !idx.isStarred) continue;
       if (fromDate && new Date(idx.date) < fromDate) continue;
-      if (fromFilter && !idx.sender.email.toLowerCase().includes(fromFilter) && !idx.sender.name.toLowerCase().includes(fromFilter)) continue;
-      if (subjectFilter && !idx.subject.toLowerCase().includes(subjectFilter)) continue;
-
-      // Text query match
-      if (q) {
-        const inSubject = idx.subject.toLowerCase().includes(q);
-        const inSender = idx.sender.name.toLowerCase().includes(q) || idx.sender.email.toLowerCase().includes(q);
-        const inSnippet = idx.snippet.toLowerCase().includes(q);
-        const inAccount = idx.accountEmail ? idx.accountEmail.toLowerCase().includes(q) : false;
-        let matched = inSubject || inSender || inSnippet || inAccount;
-
-        if (!matched && searchBody) {
-          if (Date.now() - sliceStart > 20) {
-            await yieldToRequests();
-            sliceStart = Date.now();
-          }
-          const full = this.readEmailFile(idx.id);
-          if (full) {
-            const bodyText = (full.body || "").replace(/<[^>]+>/g, " ").toLowerCase();
-            matched = bodyText.includes(q);
-          }
+      if (hasText) {
+        if (Date.now() - sliceStart > 20) {
+          await yieldToRequests();
+          sliceStart = Date.now();
+          // Deleted while other requests ran
+          if (!this.emailIndex.has(idx.id)) continue;
         }
-
-        if (!matched) continue;
+        const labels = (idx.labels || []).map(id => labelNames.get(id) || "");
+        if (!matches(this.getSearchText(idx), fold(idx.accountEmail || ""), labels)) continue;
       }
-
-      matching.push(this.toListed(idx));
+      matching.push(idx);
     }
-    matching.sort((a, b) => (b as any).dateMs - (a as any).dateMs);
-    return matching;
+    matching.sort((a, b) => b.dateMs - a.dateMs);
+    return matching.map(idx => this.toListed(idx));
   }
 
   async getEmailsByAccount(accountEmail: string, opts?: PageOptions): Promise<{ emails: Email[]; total: number }> {
@@ -1403,6 +1419,10 @@ export class GlobalStorage {
     if (!storage) {
       storage = new UserStorage(userId);
       this.userStorages.set(userId, storage);
+      const opened = storage;
+      setTimeout(() => {
+        opened.prepareSearch().catch(err => console.error(`User ${userId}: Failed to prepare search:`, err));
+      }, SEARCH_PREPARE_DELAY_MS).unref();
     }
     return storage;
   }

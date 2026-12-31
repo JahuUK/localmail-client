@@ -689,28 +689,24 @@ export async function registerRoutes(
     const unreadOnly = req.query.unread === "1";
     const starredOnly = req.query.starred === "1";
     const dateRange = req.query.dateRange as string | undefined;
-    const searchBody = req.query.searchBody === "1";
     const scopeAll = req.query.scope === "all";
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 0;
     const pageOpts = limit > 0 ? { page, limit, byThread: req.query.byThread === "1" } : undefined;
 
-    const hasFilters = search || hasAttachment || unreadOnly || starredOnly || dateRange || searchBody;
+    const hasFilters = search || hasAttachment || unreadOnly || starredOnly || dateRange;
 
     if (hasFilters) {
-      // When scope is "all", search across all folders but exclude trash unless user is in trash
-      const excludeTrash = scopeAll ? (folder !== "trash") : false;
       const emails = await storage.searchEmails({
         query: search || "",
-        folder: scopeAll ? undefined : folder,
-        label: scopeAll ? undefined : label,
-        account: scopeAll ? undefined : account,
-        excludeTrash,
+        folder,
+        label,
+        account,
+        allMail: scopeAll,
         hasAttachment,
         unreadOnly,
         starredOnly,
         dateRange,
-        searchBody,
       });
       return res.json({ emails, total: emails.length });
     }

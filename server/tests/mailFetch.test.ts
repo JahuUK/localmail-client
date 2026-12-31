@@ -166,3 +166,10 @@ test("Parser: a worker that dies fails its message, and the next one parses", as
     assert.equal((await parseEmailInWorker(Buffer.from(message(n)))).email.subject, `Message ${n}`);
   }
 });
+
+test("Parser: received mail keeps who was copied in", async () => {
+  const raw = "From: a@x.test\r\nTo: b@x.test\r\nCc: Carol <c@x.test>, d@x.test\r\nSubject: s\r\n\r\nhi\r\n";
+  const { email: parsed } = await parseEmailInWorker(Buffer.from(raw));
+  assert.deepEqual(parsed.cc, [{ name: "Carol", email: "c@x.test" }, { name: "d@x.test", email: "d@x.test" }]);
+  assert.deepEqual(parsed.to, [{ name: "b@x.test", email: "b@x.test" }]);
+});
