@@ -6,7 +6,7 @@ import { insertMailAccountSchema, composeEmailSchema, composeAttachmentSchema, i
 import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, deleteAttachmentFile, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
-import { deliverEmail, findSendingAccount, isBeingSent, sendAfterUndoWindow, startOutbox, undoableSendTime, undoSend, whyAccountCannotSend } from "./outbox.js";
+import { deliverEmail, findSendingAccount, getUndoable, isBeingSent, sendAfterUndoWindow, startOutbox, undoableSendTime, undoSend, whyAccountCannotSend } from "./outbox.js";
 import { startSnoozeTimer, wakeSnoozed } from "./snooze.js";
 import { findCollectionProblem, nextFailure } from "./collection.js";
 import { addLog, userLogs, type LogEntry } from "./logger.js";
@@ -1023,6 +1023,10 @@ export async function registerRoutes(
     } else {
       await deliverEmail(storage, email.id);
     }
+  });
+
+  app.get("/api/outbox/undoable", requireAuth, (req, res) => {
+    res.json(getUndoable(getUserStorage(req)));
   });
 
   app.post("/api/emails/:id/undo-send", requireAuth, async (req, res) => {

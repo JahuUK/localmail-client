@@ -523,7 +523,7 @@ export class UserStorage {
   }
 
   /** Emails that are waiting to be sent, or were being sent when the app stopped. */
-  getOutgoing(): Pick<Email, "id" | "folder" | "sendStatus" | "scheduledFor" | "scheduleHeld" | "nextSendAt">[] {
+  getOutgoing(): Pick<Email, "id" | "folder" | "sendStatus" | "scheduledFor" | "scheduleHeld" | "nextSendAt" | "sendError" | "subject">[] {
     return Array.from(this.emailIndex.values()).filter(e =>
       (e.folder === "scheduled" && e.scheduledFor) ||
       (e.sendStatus === "sending" && e.folder !== "trash" && e.folder !== "spam"));

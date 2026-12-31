@@ -7,7 +7,7 @@ import { join } from "path";
 import type { InsertEmail } from "@shared/schema";
 import { UserStorage } from "../storage";
 import { decodeAttachment, saveAttachmentsToDisk } from "../mail";
-import { deliverEmail, holdRestoredEmails, processOutbox, sendAfterUndoWindow, undoSend, undoableSendTime } from "../outbox";
+import { deliverEmail, getUndoable, holdRestoredEmails, processOutbox, sendAfterUndoWindow, undoSend, undoableSendTime } from "../outbox";
 import { startSmtp } from "./fakeServers";
 
 const HOUR = 3_600_000;
@@ -153,6 +153,20 @@ test("an email can't be taken back once it is being sent or a try has failed", a
   const retrying = await create({ folder: "sent", sendStatus: "sending", nextSendAt: at(-1) });
   await processOutbox(storage);
   assert.equal(await undoSend(storage, retrying.id), false);
+});
+
+test("only emails that can still be taken back are offered, with the time left", async t => {
+  const { storage, create } = await setup(t);
+  const email = await create({ folder: "sent", sendStatus: "sending", nextSendAt: undoableSendTime(120) });
+  await create({ folder: "sent", sendStatus: "sending", nextSendAt: at(HOUR), sendError: "451 try later" });
+  await create({ folder: "scheduled", scheduledFor: at(HOUR) });
+  await create({ folder: "sent", sendStatus: "sent" });
+  const [offered, ...others] = getUndoable(storage);
+  assert.equal(others.length, 0);
+  assert.equal(offered.id, email.id);
+  assert.ok(offered.msLeft > 119_000 && offered.msLeft <= 120_000);
+  await undoSend(storage, email.id);
+  assert.deepEqual(getUndoable(storage), []);
 });
 
 test("the old undo setting carries over only if it was changed from its default", async () => {

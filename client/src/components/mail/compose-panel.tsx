@@ -15,6 +15,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { adoptSignature, applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
 import { formatFileSize } from "@/components/mail/attachments";
 import { FollowUpPicker, useFollowUpChoice } from "@/components/mail/follow-ups";
+import { UndoSendStrip } from "@/components/mail/undo-send-strip";
 import { ChipInput } from "@/components/mail/chip-input";
 import { type ComposeDefaults, type ComposeAttachment, SIGNATURE_KEPT_TOAST, whyFileDoesNotFit } from "@/lib/mail";
 
@@ -656,6 +657,9 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
           </button>
         </div>
       </div>
+
+      {/* On a phone this window covers the one on the main screen */}
+      {isMobile && <UndoSendStrip />}
 
       <div className="flex-1 flex flex-col overflow-y-auto min-h-0">
         <div className="px-3 space-y-0">

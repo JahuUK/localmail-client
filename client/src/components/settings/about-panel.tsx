@@ -50,7 +50,7 @@ export function AboutPanel() {
             "Phone app: install LocalMail on Android or iPhone and get new-mail notifications while it is closed (needs an HTTPS address)",
             "Snooze: hide an email or conversation until later, and it comes back unread at the top of the inbox",
             "Follow-up reminders: be told when nobody has replied to an email you sent",
-            "Undo send: 10 seconds to change your mind, adjustable in Settings",
+            "Undo send: 10 seconds to change your mind, or up to 2 minutes if you choose so in Settings",
             "Undo for archive, delete, spam and move",
             "A signature for each account, which follows the From address",
             "Remember me: stay signed in until you have been away for 30 days, including after updates",

@@ -27,6 +27,7 @@ import { wrapForwarded } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
 import { ConnectionAlert } from "@/components/mail/connection-alert";
+import { UndoSendStrip } from "@/components/mail/undo-send-strip";
 import { CollectionAlert } from "@/components/mail/collection-alert";
 import { ComposePanel } from "@/components/mail/compose-panel";
 import { PullToRefresh } from "@/components/mail/pull-to-refresh";
@@ -1238,6 +1239,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col h-full pb-14 md:pb-0 md:mr-2 md:my-2 md:rounded-2xl bg-white overflow-hidden shadow-sm">
         <ConnectionAlert />
+        <UndoSendStrip />
         <CollectionAlert
           problems={collectionProblems}
           clockFormat={settings?.clockFormat}

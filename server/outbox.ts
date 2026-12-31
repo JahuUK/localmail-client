@@ -1,6 +1,6 @@
 import { readFileSync } from "fs";
 import { randomUUID } from "crypto";
-import type { Email, MailAccount } from "@shared/schema";
+import type { Email, MailAccount, UndoableEmail } from "@shared/schema";
 import type { UserStorage } from "./storage.js";
 import { getAttachmentPath, sendSmtpEmail } from "./mail.js";
 import { daysFromNow } from "./followUps.js";
@@ -193,6 +193,14 @@ export function sendAfterUndoWindow(storage: UserStorage, nextSendAt: string): v
       addLog(storage.getUserId(), "error", "SMTP send", `Could not send a waiting email: ${err.message}`);
     });
   }, new Date(nextSendAt).getTime() - Date.now() + 20).unref();
+}
+
+/** The emails that can still be taken back. */
+export function getUndoable(storage: UserStorage): UndoableEmail[] {
+  return storage.getOutgoing()
+    .filter(e => e.sendStatus === "sending" && e.nextSendAt && !e.sendError && !inFlight.has(e.id))
+    .map(e => ({ id: e.id, subject: e.subject, msLeft: Date.parse(e.nextSendAt!) - Date.now() - UNDO_GRACE_MS }))
+    .filter(e => e.msLeft > 0);
 }
 
 /** Turns an email that has not gone out yet back into a draft. Answers false if it is too late. */
