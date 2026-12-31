@@ -200,11 +200,11 @@ export function EmailList({
                 <div className="flex-1 min-w-0 space-y-1">
                   {/* Row 1: Sender + Date */}
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className={`text-[15px] truncate leading-snug ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#444746]"}`}>
+                    <span className={`text-[15px] min-w-0 flex items-baseline leading-snug ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#444746]"}`}>
                       <RepliedIcon repliedAt={repliedAt} clockFormat={clockFormat} />
-                      <HighlightText text={senderDisplay} query={searchQuery} />
+                      <span className="truncate"><HighlightText text={senderDisplay} query={searchQuery} /></span>
                       {conversationView && count > 1 && (
-                        <span className={`ml-1.5 text-[12px] font-normal ${hasUnread ? "text-[#444746]" : "text-[#9aa0a6]"}`}>{count}</span>
+                        <span data-testid="text-thread-count" className={`ml-1.5 flex-shrink-0 text-[12px] font-normal ${hasUnread ? "text-[#444746]" : "text-[#9aa0a6]"}`}>{count}</span>
                       )}
                     </span>
                     <span className={`text-[12px] whitespace-nowrap flex-shrink-0 ${hasUnread ? "font-semibold text-[#0b57d0]" : "text-[#9aa0a6]"}`}>
@@ -290,11 +290,11 @@ export function EmailList({
                 </button>
 
                 {/* Sender(s) */}
-                <div className={`w-[100px] lg:w-[140px] xl:w-[200px] flex-shrink-0 truncate text-[13px] pl-2 ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#5f6368]"}`}>
+                <div className={`w-[100px] lg:w-[140px] xl:w-[200px] flex-shrink-0 flex items-center text-[13px] pl-2 ${hasUnread ? "font-bold text-[#202124]" : "font-normal text-[#5f6368]"}`}>
                   <RepliedIcon repliedAt={repliedAt} clockFormat={clockFormat} />
-                  <HighlightText text={senderDisplay} query={searchQuery} />
+                  <span className="truncate"><HighlightText text={senderDisplay} query={searchQuery} /></span>
                   {conversationView && count > 1 && (
-                    <span className="ml-1 text-[11px] text-[#5f6368] font-normal">({count})</span>
+                    <span data-testid="text-thread-count" className="ml-1 flex-shrink-0 text-[11px] text-[#5f6368] font-normal">({count})</span>
                   )}
                 </div>
 
