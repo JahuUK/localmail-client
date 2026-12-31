@@ -21,6 +21,16 @@ export const attachmentSchema = z.object({
 
 export type EmailAttachment = z.infer<typeof attachmentSchema>;
 
+export const picturesStateSchema = z.object({
+  /** They are being saved now, or wait for their turn. */
+  saving: z.boolean(),
+  total: z.number(),
+  missing: z.number(),
+  /** Some were loaded only when the user asked for them, with the email open. */
+  asked: z.boolean().optional(),
+});
+export type PicturesState = z.infer<typeof picturesStateSchema>;
+
 export const emailSchema = z.object({
   id: z.string(),
   sender: z.object({
@@ -75,6 +85,8 @@ export const emailSchema = z.object({
   trackingPixelsBlocked: z.number().optional(),
   /** Whether an email with blocked tracking pixels still loads other pictures from the internet. */
   loadsPictures: z.boolean().optional(),
+  /** What is saved of the pictures in this email. Worked out when reading mail; absent when saving is off. */
+  pictures: picturesStateSchema.optional(),
   /** When a snoozed email comes back. Only counts while it is in the "snoozed" folder; kept after that so a move can be undone. */
   snoozedUntil: z.string().optional(),
   /** When it last came back from being snoozed. It is listed by this time while it is in the inbox. */
@@ -180,6 +192,8 @@ export const generalSettingsSchema = z.object({
   darkMode: z.boolean().default(false),
   mobileShowTagRow: z.boolean().default(true),
   blockTrackingPixels: z.boolean().default(true),
+  /** Save an email's pictures when it arrives, so that opening it loads nothing from the sender. */
+  savePictures: z.boolean().default(true),
   showTrackingPixelNotice: z.boolean().default(true),
   confirmExternalLinks: z.boolean().default(true),
   trustedDomains: z.array(z.string()).default([]),

@@ -119,7 +119,7 @@ export function useSettingsPanel() {
     onSuccess: (data: GeneralSettings, updates) => {
       queryClient.setQueryData(["/api/settings"], data);
       // Emails opened before were loaded under the old setting
-      if ("blockTrackingPixels" in updates) queryClient.resetQueries({ predicate: q => /^\/api\/emails\/[\w-]{36}$/.test(String(q.queryKey[0])) });
+      if ("blockTrackingPixels" in updates || "savePictures" in updates) queryClient.resetQueries({ predicate: q => /^\/api\/emails\/[\w-]{36}$/.test(String(q.queryKey[0])) });
     },
     onError: (err: Error) => toast({ title: "Failed to save setting", description: err.message, variant: "destructive" }),
   });

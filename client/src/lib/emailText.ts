@@ -1,27 +1,5 @@
 /** Rules for reading what senders write. Free of the DOM, so that they can be tested on their own. */
 
-const FILE_EXTENSION = /\.(?:html?|php|aspx?|jsp|png|jpe?g|gif|webp|svg|pdf|css|js)$/i;
-
-/**
- * The full address behind a link or picture, or "" if there is nothing it could mean.
- * Left as it is, "www.shop.com" would open a page of LocalMail.
- */
-export function resolveUrl(raw: string, base?: string): string {
-  const url = raw.trim().replace(/[\t\r\n]/g, "")
-    // Mail collected over POP3 by older versions can have a dot doubled anywhere: "shop..com/logo..png"
-    .replace(/^(?:https?:)?\/\/[^?#]*/i, address => address.replace(/([^/.])\.\.(?=[^/.])/g, "$1."));
-  if (!url || url.startsWith("#")) return url;
-  if (url.startsWith("//")) return `https:${url}`;
-  if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url)) return url;
-  if (/^www\./i.test(url)) return `https://${url}`;
-  if (base) {
-    try { return new URL(url, base).href; } catch { return ""; }
-  }
-  const host = url.match(/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?=[/?#:]|$)/i)?.[0];
-  if (host && (url.length > host.length || !FILE_EXTENSION.test(host))) return `https://${url}`;
-  return "";
-}
-
 /** Content-IDs are written with other capitals, brackets or escapes than in the attachment they name. */
 export function normaliseCid(cid: string): string {
   let id = cid.trim().replace(/^cid:/i, "");

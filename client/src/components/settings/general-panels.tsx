@@ -1,6 +1,10 @@
+import { useMutation } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
-  useSettingsPanel, GroupHeading, PILL, SettingSection, SettingsLoading, SettingsPage, ToggleRow,
+  useSettingsPanel, GroupHeading, PILL, SettingRow, SettingSection, SettingsLoading, SettingsPage, ToggleRow,
 } from "@/components/settings/shared";
 import { BlockedSenders } from "@/components/settings/blocked-senders";
 import { ReviewList } from "@/components/settings/review-list";
@@ -94,6 +98,21 @@ export function AppearancePanel() {
   );
 }
 
+/** Mail from before pictures were saved shows none until they are loaded, one email at a time or all at once here. */
+function OlderPictures() {
+  const { toast } = useToast();
+  const start = useMutation({
+    mutationFn: async (): Promise<{ count: number }> => (await apiRequest("POST", "/api/pictures/older")).json(),
+    onSuccess: ({ count }) => toast({ title: count ? `Saving the pictures of ${count} email${count === 1 ? "" : "s"} in the background` : "Those pictures are already saved" }),
+    onError: (err: Error) => toast({ title: "Could not start", description: err.message, variant: "destructive" }),
+  });
+  return (
+    <SettingRow label="Pictures in mail you already have" description="Save them for the last 90 days of mail in one go. Senders see all of it load at once, which says nothing about what you read. Spam and Trash are left out.">
+      <Button variant="outline" size="sm" onClick={() => start.mutate()} disabled={start.isPending} data-testid="button-save-older-pictures">Save pictures</Button>
+    </SettingRow>
+  );
+}
+
 // ─── Security panel ───────────────────────────────────────────────────────────
 
 export function SecurityPanel() {
@@ -112,7 +131,7 @@ export function SecurityPanel() {
     <SettingsPage title="Privacy & security" subtitle="Protection against tracking, unsafe links and dangerous attachments in the emails you receive" isPending={isPending}>
       <ToggleRow
         label="Block tracking pixels"
-        description="Remove the invisible images that senders embed to detect if and when you open their email. Visible pictures still load from the internet, so a sender can sometimes tell from those."
+        description="Remove the invisible images that senders embed to detect if and when you open their email."
         checked={s.blockTrackingPixels !== false}
         onChange={(v) => update({ blockTrackingPixels: v })}
         testId="toggle-block-tracking-pixels"
@@ -127,6 +146,16 @@ export function SecurityPanel() {
           testId="toggle-show-tracking-notice"
         />
       )}
+
+      <ToggleRow
+        label="Save pictures when mail arrives"
+        description="Load the pictures in every new email as soon as it arrives, and show those copies when you open it. The sender can't tell whether or when you read it, only that your address works. Copies take up to 2 GB, then the oldest go first. They are not in backups."
+        checked={s.savePictures !== false}
+        onChange={(v) => update({ savePictures: v })}
+        testId="toggle-save-pictures"
+      />
+
+      {s.savePictures !== false && <OlderPictures />}
 
       <ToggleRow
         label="Warn on dangerous attachments"

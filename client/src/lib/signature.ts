@@ -5,7 +5,7 @@
  * sending account changes without touching what the user has typed.
  */
 const SIGNATURE_CLASS = "localmail_signature";
-const FORWARD_CLASS = "localmail_forward";
+export const FORWARD_CLASS = "localmail_forward";
 
 /** What was last put in the editor: the signature, and the HTML the browser made of it. */
 export type AppliedSignature = { source: string; rendered: string };

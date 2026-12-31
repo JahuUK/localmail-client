@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
-import type { Email, EmailAttachment } from "@shared/schema";
-import { looksLikeHtml } from "@shared/html";
-import { adaptCss, normaliseCid, resolveUrl, splitLinks } from "@/lib/emailText";
+import type { Email, EmailAttachment, PicturesState } from "@shared/schema";
+import { firstOfSet, looksLikeHtml, resolveUrl, savedPictureUrl } from "@shared/html";
+import { adaptCss, normaliseCid, splitLinks } from "@/lib/emailText";
 
 const FORBID_TAGS = ["script", "iframe", "object", "embed", "form", "input", "textarea", "button"];
 
@@ -15,10 +15,44 @@ export const emailHtml = (email: Pick<Email, "body" | "bodyHtml">): string =>
 export const sanitizeForCompose = (html: string): string =>
   DOMPurify.sanitize(html, { FORBID_TAGS: [...FORBID_TAGS, "style", "video", "audio"], ALLOW_DATA_ATTR: false });
 
+/** The address to load a picture from: LocalMail's own copy, where pictures are saved. */
+function pictureUrl(url: string, pictures?: PicturesState): string {
+  if (!pictures || !/^https?:/i.test(url) || /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//i.test(url)) return url;
+  return savedPictureUrl(url);
+}
+
+/**
+ * Lets a message being written show quoted pictures without asking their sender for them.
+ * The server puts the original addresses back when it stores or sends the message.
+ */
+export function showSavedPictures(html: string, pictures: PicturesState | undefined, within = "body"): string {
+  if (!pictures) return html;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const own = (url: string) => {
+    const full = /^\s*(?:cid|data|blob):/i.test(url) ? "" : resolveUrl(url);
+    return full ? pictureUrl(full, pictures) : url;
+  };
+  const inside = (selector: string) => Array.from(doc.querySelectorAll(selector)).filter(el => el.closest(within));
+  for (const el of inside("[srcset]")) {
+    if (el.localName === "img" && !el.getAttribute("src")) el.setAttribute("src", firstOfSet(el.getAttribute("srcset")!));
+    el.removeAttribute("srcset");
+  }
+  for (const name of ["src", "background", "poster"]) {
+    for (const el of inside(`[${name}]`)) el.setAttribute(name, own(el.getAttribute(name)!));
+  }
+  for (const el of inside("image")) {
+    for (const name of ["href", "xlink:href"]) if (el.hasAttribute(name)) el.setAttribute(name, own(el.getAttribute(name)!));
+  }
+  for (const el of inside("[style]")) {
+    if (/url\(/i.test(el.getAttribute("style")!)) el.setAttribute("style", adaptCss(el.getAttribute("style")!, own));
+  }
+  return doc.body.innerHTML;
+}
+
 /** An email's contents to quote or forward. Plain text keeps its line breaks and anything in <brackets>. */
-export function quotableHtml(email: Pick<Email, "body" | "bodyHtml">): string {
+export function quotableHtml(email: Pick<Email, "body" | "bodyHtml" | "pictures">): string {
   const html = emailHtml(email);
-  return html ? sanitizeForCompose(html) : `<div style="white-space:pre-wrap">${escapeHtml(email.body || "").replace(/\r?\n/g, "<br>")}</div>`;
+  return html ? showSavedPictures(sanitizeForCompose(html), email.pictures) : `<div style="white-space:pre-wrap">${escapeHtml(email.body || "").replace(/\r?\n/g, "<br>")}</div>`;
 }
 
 /**
@@ -53,10 +87,14 @@ html.lm-narrow :is(table, td, th, div, p, section) { max-width: var(--lm-width) 
 `;
 
 // Scripts can't run even if the sanitiser misses one, and forms can't be sent.
-const CONTENT_POLICY = "default-src 'none'; img-src http: https: data: blob:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https: data:; form-action 'none'";
+const contentPolicy = (pictures: string, fonts: string) =>
+  `default-src 'none'; img-src ${pictures} data: blob:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src ${fonts} data:; form-action 'none'`;
+const OPEN_POLICY = contentPolicy("http: https:", "https:");
+// Where pictures are saved, the browser itself refuses to contact the sender, whatever the rest of this file misses
+const SAVED_POLICY = contentPolicy("'self'", "https://fonts.gstatic.com");
 
 /** Prepares the sender's HTML: finds its pictures and completes its links. Nothing loads or runs while it does. */
-function prepare(html: string, emailId: string, attachments: EmailAttachment[]): string {
+function prepare(html: string, emailId: string, attachments: EmailAttachment[], state?: PicturesState): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const baseHref = doc.querySelector("base[href]")?.getAttribute("href") || "";
   const base = /^https?:\/\//i.test(baseHref) ? baseHref : undefined;
@@ -75,22 +113,37 @@ function prepare(html: string, emailId: string, attachments: EmailAttachment[]):
     return pictures.get(id) ?? pictures.get(id.split("@")[0]) ?? "";
   };
 
-  doc.querySelectorAll("[href]").forEach(el => el.setAttribute("href", resolve(el.getAttribute("href")!)));
+  // Without any saved, descriptions are better than a page of broken pictures
+  const noneYet = !!state && (state.saving || (state.total > 0 && state.missing === state.total));
+  const picture = (url: string) => {
+    const full = resolve(url);
+    const shown = pictureUrl(full, state);
+    return noneYet && shown !== full ? "" : shown;
+  };
+
+  doc.querySelectorAll("[href]").forEach(el => el.setAttribute("href", (el.localName === "image" ? picture : resolve)(el.getAttribute("href")!)));
+  if (state) {
+    doc.querySelectorAll("[srcset]").forEach(el => {
+      if (el.localName === "img" && !el.getAttribute("src")) el.setAttribute("src", firstOfSet(el.getAttribute("srcset")!));
+      el.removeAttribute("srcset");
+    });
+    doc.querySelectorAll("[poster]").forEach(el => el.setAttribute("poster", picture(el.getAttribute("poster")!)));
+  }
   doc.querySelectorAll("[src]").forEach(el => {
-    const src = resolve(el.getAttribute("src")!);
+    const src = picture(el.getAttribute("src")!);
     if (src) el.setAttribute("src", src);
     else el.removeAttribute("src"); // shows the description instead of a broken picture
   });
   doc.querySelectorAll("[srcset]").forEach(el => {
     if (/cid:|data:/i.test(el.getAttribute("srcset")!)) el.removeAttribute("srcset");
   });
-  doc.querySelectorAll("[style]").forEach(el => el.setAttribute("style", adaptCss(el.getAttribute("style")!, resolve)));
+  doc.querySelectorAll("[style]").forEach(el => el.setAttribute("style", adaptCss(el.getAttribute("style")!, picture)));
   doc.querySelectorAll("[background]").forEach(el => {
-    const image = adaptCss(`background-image:url("${el.getAttribute("background")}")`, resolve);
+    const image = adaptCss(`background-image:url("${el.getAttribute("background")}")`, picture);
     el.removeAttribute("background");
     el.setAttribute("style", `${image};${el.getAttribute("style") || ""}`);
   });
-  doc.querySelectorAll("style").forEach(el => { el.textContent = adaptCss(el.textContent || "", resolve); });
+  doc.querySelectorAll("style").forEach(el => { el.textContent = adaptCss(el.textContent || "", picture); });
 
   // Make bare addresses clickable
   const texts: Text[] = [];
@@ -116,10 +169,10 @@ function prepare(html: string, emailId: string, attachments: EmailAttachment[]):
 /**
  * A complete, safe page showing an email's HTML, to be written into a frame or window
  * of its own. There the sender's styles apply as intended and can't touch LocalMail.
- * `heading` is trusted HTML to put above the message.
+ * `heading` is trusted HTML to put above the message. With `pictures`, only saved copies are shown.
  */
-export function buildEmailDocument(html: string, emailId: string, attachments: EmailAttachment[] = [], heading = "", title = ""): string {
-  const root = DOMPurify.sanitize(prepare(html, emailId, attachments), {
+export function buildEmailDocument(html: string, emailId: string, attachments: EmailAttachment[] = [], pictures?: PicturesState, heading = "", title = ""): string {
+  const root = DOMPurify.sanitize(prepare(html, emailId, attachments, pictures), {
     WHOLE_DOCUMENT: true,
     RETURN_DOM: true,
     FORBID_TAGS,
@@ -137,6 +190,6 @@ export function buildEmailDocument(html: string, emailId: string, attachments: E
   root.querySelectorAll("title").forEach(el => el.remove());
   // With this doctype browsers leave no gaps between the slices of a picture cut up into table cells
   return `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CONTENT_POLICY}"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${pictures ? SAVED_POLICY : OPEN_POLICY}"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <style>${BASE_CSS}</style>${root.querySelector("head")?.innerHTML ?? ""}<style>${FRAME_CSS}</style></head>${body.outerHTML}</html>`;
 }

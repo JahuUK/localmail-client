@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeSnippet } from "@shared/snippet";
-import { looksLikeHtml } from "@shared/html";
+import { looksLikeHtml, resolveUrl } from "@shared/html";
 import { blockTrackingPixels } from "../trackingPixels";
-import { adaptCss, normaliseCid, parseMailto, resolveUrl, splitLinks } from "../../client/src/lib/emailText";
+import { adaptCss, normaliseCid, parseMailto, splitLinks } from "../../client/src/lib/emailText";
 
 const isBlocked = (img: string) => blockTrackingPixels(`<p>a</p>${img}<p>b</p>`).count === 1;
 
@@ -120,10 +120,10 @@ test("previews skip a sender's styles at the start", () => {
 
 test("removing trackers leaves the rest of the message exactly as it was", () => {
   const rest = `<P Class=a>1 &lt; 2 &amp caf&eacute;<br/>é\r\n<b><i>x</b></i><td style='background:none;color:"red"'>`;
-  const { html, count, loadsPictures } = blockTrackingPixels(`${rest}<img src="https://x.test/a" width=1 height=1>${rest}`);
+  const { html, count, pictures } = blockTrackingPixels(`${rest}<img src="https://x.test/a" width=1 height=1>${rest}`);
   assert.equal(html, rest + rest);
   assert.equal(count, 1);
-  assert.equal(loadsPictures, false);
-  assert.equal(blockTrackingPixels('<img src="https://x.test/hero.jpg">').loadsPictures, true);
+  assert.deepEqual(pictures, []);
+  assert.deepEqual(blockTrackingPixels(`<img src="https://x.test/hero.jpg">`).pictures, ["https://x.test/hero.jpg"]);
   assert.equal(blockTrackingPixels("<div>".repeat(20000)).count, 0);
 });
