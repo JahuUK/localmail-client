@@ -101,3 +101,48 @@ export async function startImap(onFetch?: (socket: net.Socket) => void) {
   const port = await listen(server, sockets);
   return { port, close: closer(server, sockets) };
 }
+
+export interface FakeSmtp {
+  port: number;
+  /** Raw source of every accepted message. */
+  received: string[];
+  recipients: string[];
+  /** When set, every message is refused with this reply. */
+  refuse?: string;
+  close: () => Promise<void>;
+}
+
+export async function startSmtp(): Promise<FakeSmtp> {
+  const sockets = new Set<net.Socket>();
+  const fake: FakeSmtp = { port: 0, received: [], recipients: [], close: async () => {} };
+  const server = net.createServer(socket => {
+    let buffer = "";
+    let inData = false;
+    socket.write("220 ready\r\n");
+    socket.on("data", data => {
+      buffer += data.toString();
+      while (true) {
+        const end = buffer.indexOf(inData ? "\r\n.\r\n" : "\r\n");
+        if (end === -1) return;
+        const text = buffer.slice(0, end);
+        buffer = buffer.slice(end + (inData ? 5 : 2));
+        if (inData) {
+          inData = false;
+          fake.received.push(text);
+          socket.write("250 accepted\r\n");
+        } else if (/^EHLO/i.test(text)) socket.write("250-fake\r\n250 AUTH PLAIN\r\n");
+        else if (/^AUTH/i.test(text)) socket.write("235 ok\r\n");
+        else if (/^MAIL/i.test(text) && fake.refuse) socket.write(`${fake.refuse}\r\n`);
+        else if (/^DATA/i.test(text)) { inData = true; socket.write("354 go\r\n"); }
+        else if (/^QUIT/i.test(text)) socket.end("221 bye\r\n");
+        else {
+          if (/^RCPT/i.test(text)) fake.recipients.push(text.match(/<(.+?)>/)![1]);
+          socket.write("250 ok\r\n");
+        }
+      }
+    });
+  });
+  fake.port = await listen(server, sockets);
+  fake.close = closer(server, sockets);
+  return fake;
+}

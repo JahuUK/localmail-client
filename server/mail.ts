@@ -41,6 +41,24 @@ export function saveAttachmentsToDisk(emailId: string, attachments: ParsedAttach
   }
 }
 
+/** Decodes a file the browser sent as a data URL. Throws rather than send an empty file. */
+export function decodeAttachment(att: { name: string; size: number; type: string; dataUrl: string }): ParsedAttachment {
+  const comma = att.dataUrl.indexOf(",");
+  const header = att.dataUrl.slice(0, comma);
+  if (att.size > 0 && (comma === -1 || !/^data:.*;base64$/i.test(header))) {
+    throw new Error(`The attachment "${att.name}" could not be read`);
+  }
+  const content = att.size > 0 ? Buffer.from(att.dataUrl.slice(comma + 1), "base64") : Buffer.alloc(0);
+  if (content.length !== att.size) throw new Error(`The attachment "${att.name}" is incomplete`);
+  return {
+    id: randomUUID(),
+    filename: att.name,
+    contentType: att.type || "application/octet-stream",
+    size: content.length,
+    content,
+  };
+}
+
 export function getAttachmentPath(emailId: string, attachmentId: string, filename: string, baseDir?: string): string | null {
   if (!UUID_RE.test(emailId) || !UUID_RE.test(attachmentId)) return null;
   const attachmentsDir = baseDir || "data/attachments";
@@ -174,6 +192,11 @@ export async function testSmtpConnection(config: {
 // In-memory cache of POP3 UIDs already downloaded per account (resets on restart;
 // the messageId dedup in the route handler catches any that slip through after restart).
 const seenPop3Uids = new Map<string, Set<string>>();
+
+/** Lets messages be downloaded again, e.g. after restoring an older backup. */
+export function forgetDownloadedMessages(accountId: string): void {
+  seenPop3Uids.delete(accountId);
+}
 
 export async function fetchPop3Emails(
   account: MailAccount,
@@ -498,7 +521,7 @@ export async function sendSmtpEmail(
   body: string,
   cc?: string,
   bcc?: string,
-  options?: { inReplyTo?: string; references?: string; attachments?: { name: string; type: string; dataUrl: string }[] }
+  options?: { inReplyTo?: string; references?: string; attachments?: { filename: string; contentType: string; content: Buffer }[] }
 ): Promise<void> {
   if (!account.smtpHost || !account.smtpPort) {
     throw new Error("SMTP not configured for this account");
@@ -521,17 +544,7 @@ export async function sendSmtpEmail(
   if (options?.inReplyTo) headers["In-Reply-To"] = options.inReplyTo;
   if (options?.references) headers["References"] = options.references;
 
-  const mailAttachments = (options?.attachments || []).map(att => {
-    const matches = att.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-    if (matches) {
-      return {
-        filename: att.name,
-        content: Buffer.from(matches[2], "base64"),
-        contentType: att.type,
-      };
-    }
-    return { filename: att.name, content: Buffer.from(""), contentType: att.type };
-  });
+  const mailAttachments = options?.attachments || [];
 
   await transporter.sendMail({
     from: account.email,

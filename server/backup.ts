@@ -1,12 +1,24 @@
 import { type BackupConfig } from "@shared/schema";
-import { createReadStream, createWriteStream, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync } from "fs";
-import { join, basename } from "path";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from "fs";
+import { pipeline } from "stream/promises";
+import { basename, join, resolve, sep } from "path";
 import archiver from "archiver";
 import AdmZip from "adm-zip";
 import { randomUUID } from "crypto";
+import { canReadEmailFile, canReadSecret, globalStorage } from "./storage.js";
+import { holdRestoredEmails } from "./outbox.js";
 
 const DATA_DIR = "data";
 const TEMP_DIR = join(DATA_DIR, ".tmp");
+/** Where the data that a restore replaced is kept, one copy per user. */
+const BEFORE_RESTORE_DIR = join(DATA_DIR, "before-restore");
+
+const BACKUP_NAME = /^backup-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-[0-9T-]+\.zip$/i;
+
+/** The user ID a backup file was made for, or undefined if the name is not a backup's. */
+export function getBackupOwner(fileName: string): string | undefined {
+  return BACKUP_NAME.exec(fileName)?.[1];
+}
 
 export async function createBackupArchive(userId: string): Promise<string> {
   if (!existsSync(TEMP_DIR)) mkdirSync(TEMP_DIR, { recursive: true });
@@ -18,6 +30,7 @@ export async function createBackupArchive(userId: string): Promise<string> {
     const archive = archiver("zip", { zlib: { level: 9 } });
 
     output.on("close", () => resolve(archivePath));
+    output.on("error", reject);
     archive.on("error", (err) => reject(err));
 
     archive.pipe(output);
@@ -150,7 +163,7 @@ export async function runBackup(userId: string, config: BackupConfig): Promise<{
   }
 }
 
-export async function listBackups(config: BackupConfig, userId: string): Promise<{ name: string; size: number; lastModified: string }[]> {
+export async function listBackups(config: BackupConfig): Promise<{ name: string; size: number; lastModified: string }[]> {
   try {
     if (config.provider === "s3" && config.s3) {
       const { S3Client, ListObjectsV2Command } = await import("@aws-sdk/client-s3");
@@ -161,11 +174,18 @@ export async function listBackups(config: BackupConfig, userId: string): Promise
           secretAccessKey: config.s3.secretAccessKey,
         },
       });
-      const result = await client.send(new ListObjectsV2Command({
-        Bucket: config.s3.bucket,
-        Prefix: `${config.s3.prefix}backup-${userId}`,
-      }));
-      return (result.Contents || [])
+      const objects: { Key?: string; Size?: number; LastModified?: Date }[] = [];
+      let token: string | undefined;
+      do {
+        const page = await client.send(new ListObjectsV2Command({
+          Bucket: config.s3.bucket,
+          Prefix: `${config.s3.prefix}backup-`,
+          ContinuationToken: token,
+        }));
+        objects.push(...(page.Contents || []));
+        token = page.NextContinuationToken;
+      } while (token);
+      return objects
         .filter(obj => obj.Key?.endsWith(".zip"))
         .map(obj => ({
           name: basename(obj.Key || ""),
@@ -180,7 +200,7 @@ export async function listBackups(config: BackupConfig, userId: string): Promise
       const blobServiceClient = BlobServiceClient.fromConnectionString(config.azure.connectionString);
       const containerClient = blobServiceClient.getContainerClient(config.azure.containerName);
       const backups: { name: string; size: number; lastModified: string }[] = [];
-      for await (const blob of containerClient.listBlobsFlat({ prefix: `${config.azure.prefix}backup-${userId}` })) {
+      for await (const blob of containerClient.listBlobsFlat({ prefix: `${config.azure.prefix}backup-` })) {
         if (blob.name.endsWith(".zip")) {
           backups.push({
             name: basename(blob.name),
@@ -197,7 +217,7 @@ export async function listBackups(config: BackupConfig, userId: string): Promise
       const credentials = JSON.parse(config.gcp.keyJson);
       const storage = new Storage({ projectId: config.gcp.projectId, credentials });
       const [files] = await storage.bucket(config.gcp.bucket).getFiles({
-        prefix: `${config.gcp.prefix}backup-${userId}`,
+        prefix: `${config.gcp.prefix}backup-`,
       });
       return files
         .filter(f => f.name.endsWith(".zip"))
@@ -215,7 +235,7 @@ export async function listBackups(config: BackupConfig, userId: string): Promise
   }
 }
 
-export async function downloadBackup(config: BackupConfig, fileName: string): Promise<string | null> {
+export async function downloadBackup(config: BackupConfig, fileName: string): Promise<string> {
   if (!existsSync(TEMP_DIR)) mkdirSync(TEMP_DIR, { recursive: true });
   const localPath = join(TEMP_DIR, `restore-${Date.now()}.zip`);
 
@@ -231,13 +251,7 @@ export async function downloadBackup(config: BackupConfig, fileName: string): Pr
       });
       const key = `${config.s3.prefix}${fileName}`;
       const result = await client.send(new GetObjectCommand({ Bucket: config.s3.bucket, Key: key }));
-      const stream = result.Body as NodeJS.ReadableStream;
-      const ws = createWriteStream(localPath);
-      await new Promise<void>((resolve, reject) => {
-        stream.pipe(ws);
-        ws.on("finish", resolve);
-        ws.on("error", reject);
-      });
+      await pipeline(result.Body as NodeJS.ReadableStream, createWriteStream(localPath));
       return localPath;
     }
 
@@ -260,124 +274,171 @@ export async function downloadBackup(config: BackupConfig, fileName: string): Pr
       return localPath;
     }
 
-    return null;
-  } catch {
-    if (existsSync(localPath)) unlinkSync(localPath);
-    return null;
+    throw new Error("Missing provider configuration");
+  } catch (err) {
+    rmSync(localPath, { force: true });
+    throw err;
   }
+}
+
+/**
+ * Finds the mailbox in an extracted backup and checks that this installation can
+ * read it. Throws, with a message for the user, if restoring would lose data.
+ */
+async function checkExtractedBackup(userId: string, extractedDir: string): Promise<{ dir: string; emails: number; unreadable: number }> {
+  const usersDir = join(extractedDir, "users");
+  const owners = existsSync(usersDir) ? readdirSync(usersDir) : [];
+  // After a reinstall the user has a new ID, so the backup is under the old one.
+  const owner = owners.includes(userId) ? userId : owners.length === 1 ? owners[0] : undefined;
+  if (!owner) throw new Error("This file is not a LocalMail backup");
+  if (owner !== userId && await globalStorage.getUser(owner)) {
+    throw new Error("This backup belongs to another user of this LocalMail");
+  }
+
+  const dir = join(usersDir, owner);
+  let meta: any;
+  try {
+    meta = JSON.parse(readFileSync(join(dir, "storage.json"), "utf-8"));
+  } catch {
+    throw new Error("The settings file in this backup is missing or damaged");
+  }
+
+  const emailsDir = join(dir, "emails");
+  const files = existsSync(emailsDir) ? readdirSync(emailsDir).filter(f => f.endsWith(".json")) : [];
+  let unreadable = 0;
+  for (let i = 0; i < files.length; i++) {
+    if (!canReadEmailFile(readFileSync(join(emailsDir, files[i]), "utf-8"))) unreadable++;
+    if (i % 100 === 99) await new Promise(resolve => setImmediate(resolve));
+  }
+  const passwords = Object.values<any>(meta?.accounts || {}).map(a => a.password).filter(Boolean);
+  const wrongKey = files.length > 0
+    ? unreadable === files.length
+    : passwords.length > 0 && !passwords.some(canReadSecret);
+  if (wrongKey) {
+    throw new Error(
+      "This backup was made with a different encryption key, so its mail can't be read here. " +
+      "Set ENCRYPTION_KEY to the key of the LocalMail that made the backup, restart, and restore again. Nothing was changed"
+    );
+  }
+  return { dir, emails: files.length - unreadable, unreadable };
 }
 
 export async function restoreBackup(userId: string, zipPath: string): Promise<{ success: boolean; message: string }> {
-  const backupDir = join(TEMP_DIR, `restore-${randomUUID()}`);
+  // The file is deleted afterwards, so only accept one from the temporary folder.
+  const zipFile = resolve(zipPath);
+  if (!zipFile.startsWith(resolve(TEMP_DIR) + sep)) {
+    return { success: false, message: "Invalid backup path" };
+  }
+  const extractedDir = join(TEMP_DIR, `restore-${randomUUID()}`);
   try {
+    mkdirSync(extractedDir, { recursive: true });
+    new AdmZip(zipFile).extractAllTo(extractedDir, true);
+    const backup = await checkExtractedBackup(userId, extractedDir);
+
     const userDir = join(DATA_DIR, "users", userId);
+    const keptDir = join(BEFORE_RESTORE_DIR, userId);
+    const replacedDir = join(TEMP_DIR, `replaced-${randomUUID()}`);
+    const storage = globalStorage.replaceUserData(userId, () => {
+      renameSync(userDir, replacedDir);
+      try {
+        renameSync(backup.dir, userDir);
+      } catch (err) {
+        renameSync(replacedDir, userDir);
+        throw err;
+      }
+    });
+    const held = await holdRestoredEmails(storage);
 
-    mkdirSync(backupDir, { recursive: true });
+    mkdirSync(BEFORE_RESTORE_DIR, { recursive: true });
+    rmSync(keptDir, { recursive: true, force: true });
+    renameSync(replacedDir, keptDir);
 
-    const zip = new AdmZip(zipPath);
-    zip.extractAllTo(backupDir, true);
-
-    const extractedUserDir = join(backupDir, "users", userId);
-    if (!existsSync(extractedUserDir)) {
-      rmSync(backupDir, { recursive: true, force: true });
-      return { success: false, message: "Backup does not contain data for this user" };
-    }
-
-    if (existsSync(userDir)) rmSync(userDir, { recursive: true, force: true });
-    mkdirSync(userDir, { recursive: true });
-    cpSync(extractedUserDir, userDir, { recursive: true });
-
-    return { success: true, message: "Backup restored. Please log out and log back in to see restored data." };
+    return {
+      success: true,
+      message: [
+        `Restored ${backup.emails} email(s).`,
+        backup.unreadable > 0 ? `${backup.unreadable} could not be read and are not shown.` : "",
+        held > 0 ? `${held} unsent email(s) will not go out unless you choose to send them.` : "",
+        `The data from before the restore is kept in ${keptDir}.`,
+      ].filter(Boolean).join(" "),
+    };
   } catch (err: any) {
     return { success: false, message: err.message || "Restore failed" };
   } finally {
-    try { rmSync(backupDir, { recursive: true, force: true }); } catch {}
-    try { unlinkSync(zipPath); } catch {}
+    rmSync(extractedDir, { recursive: true, force: true });
+    rmSync(zipFile, { force: true });
   }
 }
 
-const backupTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
-const nextBackupTimes: Map<string, number> = new Map();
+const DAY_MS = 24 * 60 * 60 * 1000;
+const INTERVAL_MS = { daily: DAY_MS, weekly: 7 * DAY_MS, monthly: 30 * DAY_MS };
+
+// setTimeout fires at once when given more than about 24.8 days, so longer waits
+// are made in steps.
+const MAX_TIMER_MS = DAY_MS;
+const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
+
+interface ScheduledJob {
+  nextAt: number | null;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const jobs = new Map<string, ScheduledJob>();
 
 export function getNextBackupTime(userId: string): number | null {
-  return nextBackupTimes.get(userId) ?? null;
+  return jobs.get(userId)?.nextAt ?? null;
 }
 
 export function startScheduledBackup(
   userId: string,
   config: BackupConfig,
   onLog: (level: string, message: string) => void,
-  onComplete?: (success: boolean, message: string) => void | Promise<void>
+  onComplete?: (success: boolean, message: string) => void | Promise<void>,
+  beforeRun?: () => void,
+  run: typeof runBackup = runBackup,
 ) {
   stopScheduledBackup(userId);
-
   if (!config.enabled || config.schedule === "manual") return;
+  const intervalMs = INTERVAL_MS[config.schedule];
 
-  const intervalMs = {
-    daily: 24 * 60 * 60 * 1000,
-    weekly: 7 * 24 * 60 * 60 * 1000,
-    monthly: 30 * 24 * 60 * 60 * 1000,
-  }[config.schedule];
+  const job: ScheduledJob = { nextAt: null };
+  jobs.set(userId, job);
+  const isCurrent = () => jobs.get(userId) === job;
 
-  if (!intervalMs) return;
+  const waitUntil = (at: number) => {
+    job.nextAt = at;
+    job.timer = setTimeout(() => {
+      if (Date.now() < at) waitUntil(at);
+      else runJob();
+    }, Math.min(Math.max(0, at - Date.now()), MAX_TIMER_MS));
+  };
 
   const runJob = async () => {
-    nextBackupTimes.delete(userId);
-    onLog("info", `Running scheduled ${config.schedule} backup to ${config.provider.toUpperCase()}...`);
-    const result = await runBackup(userId, config);
-    if (result.success) {
-      onLog("success", `Scheduled backup completed: ${result.message}`);
-    } else {
-      onLog("error", `Scheduled backup failed: ${result.message}`);
+    job.nextAt = null;
+    let result: { success: boolean; message: string };
+    try {
+      onLog("info", `Running scheduled ${config.schedule} backup to ${config.provider.toUpperCase()}...`);
+      beforeRun?.();
+      result = await run(userId, config);
+      onLog(result.success ? "success" : "error",
+        `Scheduled backup ${result.success ? "completed" : "failed"}: ${result.message}`);
+      await onComplete?.(result.success, result.message);
+    } catch (err: any) {
+      result = { success: false, message: err.message };
+      onLog("error", `Scheduled backup failed: ${err.message}`);
     }
-    if (onComplete) {
-      try { await onComplete(result.success, result.message); } catch {}
-    }
+    // The schedule may have been changed or stopped while the backup ran.
+    if (isCurrent()) waitUntil(Date.now() + (result.success ? intervalMs : Math.min(intervalMs, RETRY_AFTER_FAILURE_MS)));
   };
 
-  const scheduleRecurring = () => {
-    const nextAt = Date.now() + intervalMs;
-    nextBackupTimes.set(userId, nextAt);
-    const timer = setInterval(async () => {
-      await runJob();
-      nextBackupTimes.set(userId, Date.now() + intervalMs);
-    }, intervalMs);
-    backupTimers.set(userId, timer);
-  };
-
-  // Calculate how long until the first run based on when the last backup happened.
-  // This ensures the schedule survives server restarts correctly.
-  const lastBackupTime = config.lastBackup ? new Date(config.lastBackup).getTime() : null;
-  const elapsed = lastBackupTime ? Date.now() - lastBackupTime : intervalMs;
-  const timeUntilFirst = Math.max(0, intervalMs - elapsed);
-  const nextAt = Date.now() + timeUntilFirst;
-  nextBackupTimes.set(userId, nextAt);
-
-  const readableWait = timeUntilFirst < 60000
-    ? "less than a minute"
-    : timeUntilFirst < 3600000
-      ? `${Math.round(timeUntilFirst / 60000)} minutes`
-      : `${Math.round(timeUntilFirst / 3600000)} hours`;
-  onLog("info", `Scheduled ${config.schedule} backup armed — next run in ${readableWait} (${new Date(nextAt).toLocaleString()})`);
-
-  if (timeUntilFirst === 0) {
-    // Overdue — run immediately then switch to recurring interval
-    runJob().then(scheduleRecurring);
-  } else {
-    // Wait the remaining time, then start the recurring interval
-    const initial = setTimeout(() => {
-      runJob().then(scheduleRecurring);
-    }, timeUntilFirst);
-    backupTimers.set(userId, initial);
-  }
+  // Count from the last successful backup, so that restarts don't reset the schedule.
+  const last = config.lastBackup ? new Date(config.lastBackup).getTime() : 0;
+  const nextAt = Math.max(Date.now(), last + intervalMs);
+  waitUntil(nextAt);
+  onLog("info", `Scheduled ${config.schedule} backup armed — next run ${nextAt <= Date.now() ? "now" : new Date(nextAt).toLocaleString()}`);
 }
 
 export function stopScheduledBackup(userId: string) {
-  const existing = backupTimers.get(userId);
-  if (existing) {
-    clearTimeout(existing);
-    clearInterval(existing);
-    backupTimers.delete(userId);
-  }
-  nextBackupTimes.delete(userId);
+  clearTimeout(jobs.get(userId)?.timer);
+  jobs.delete(userId);
 }
