@@ -64,7 +64,7 @@ export const emailSchema = z.object({
   /** Id of the account to send from. */
   sendAccountId: z.string().optional(),
   sendAttempts: z.number().optional(),
-  /** When the next automatic attempt is due, after a failed one. */
+  /** When the next automatic attempt is due: after a failed one, or once the email can no longer be undone. */
   nextSendAt: z.string().optional(),
   inReplyTo: z.string().optional(),
   references: z.string().optional(),
@@ -161,7 +161,8 @@ export const generalSettingsSchema = z.object({
   autoRefresh: z.boolean().default(true),
   refreshInterval: z.number().default(30),
   notifyNewMail: z.boolean().default(true),
-  sendCancellation: z.number().default(5),
+  /** How long a sent email can still be taken back. 0 sends it at once. */
+  undoSendSeconds: z.number().min(0).max(60).default(10),
   signature: z.string().default(""),
   /** The follow-up reminder that new emails start with, in days. 0 is none. */
   followUpDays: z.number().int().min(0).max(90).default(0),
@@ -234,6 +235,8 @@ export const composeEmailSchema = z.object({
   inReplyTo: z.string().optional(),
   references: z.string().optional(),
   replyToId: z.string().optional(),
+  /** The draft this email was written in. It is deleted once the email is stored. */
+  draftId: z.string().optional(),
   attachments: z.array(composeAttachmentSchema).optional(),
   scheduledFor: z.string().optional(),
   followUpDays: z.number().int().min(0).max(90).optional(),

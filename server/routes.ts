@@ -1,11 +1,11 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { globalStorage, verifyPassword, rehashIfNeeded, type UserStorage } from "./storage";
-import { insertMailAccountSchema, composeEmailSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
-import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
+import { insertMailAccountSchema, composeEmailSchema, composeAttachmentSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
+import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, deleteAttachmentFile, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
-import { deliverEmail, findSendingAccount, isBeingSent, startOutbox, whyAccountCannotSend } from "./outbox.js";
+import { deliverEmail, findSendingAccount, isBeingSent, sendAfterUndoWindow, startOutbox, undoableSendTime, undoSend, whyAccountCannotSend } from "./outbox.js";
 import { startSnoozeTimer, wakeSnoozed } from "./snooze.js";
 import { findCollectionProblem, nextFailure } from "./collection.js";
 import { addLog, userLogs, type LogEntry } from "./logger.js";
@@ -783,8 +783,8 @@ export async function registerRoutes(
     if (!filePath) return res.status(404).json({ message: "Attachment file not found on disk" });
 
     addLog(userId, "info", "Attachments", `Downloaded "${attachment.filename}" (${(attachment.size / 1024).toFixed(1)} KB) from "${email.subject}"`);
+    res.attachment(attachment.filename); // encodes names that a header can't hold as they are
     res.setHeader("Content-Type", attachment.contentType);
-    res.setHeader("Content-Disposition", `attachment; filename="${attachment.filename}"`);
     res.sendFile(resolve(filePath));
   });
 
@@ -988,7 +988,7 @@ export async function registerRoutes(
     const parsed = composeEmailSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.message });
 
-    const { to, subject, body, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor, followUpDays } = parsed.data;
+    const { to, subject, body, accountId, cc, bcc, inReplyTo, references, attachments: composeAttachments, scheduledFor, followUpDays, draftId } = parsed.data;
     if (!accountId) return res.status(400).json({ message: "Choose an account to send from. Nothing was sent." });
     const account = await storage.getAccount(accountId);
     if (!account) return res.status(404).json({ message: "Account not found. Nothing was sent." });
@@ -1011,6 +1011,8 @@ export async function registerRoutes(
 
     if (toRecipients.length === 0) return res.status(400).json({ message: "Add at least one recipient" });
     const isHtmlBody = /<[a-z][\s\S]*>/i.test(body);
+    const undoSeconds = sendTime ? 0 : (await storage.getSettings()).undoSendSeconds;
+    const nextSendAt = undoSeconds > 0 ? undoableSendTime(undoSeconds) : undefined;
     const email = await storage.createEmail({
       sender: { name: account.name, email: account.email },
       to: toRecipients,
@@ -1031,8 +1033,9 @@ export async function registerRoutes(
       references,
       attachments: files.length > 0 ? files.map(({ content, ...info }) => info) : undefined,
       sendStatus: sendTime ? undefined : "sending",
+      nextSendAt,
       scheduledFor: sendTime?.toISOString(),
-      followUpDays: followUpDays || undefined,
+      followUpDays,
     });
     try {
       saveAttachmentsToDisk(email.id, files, storage.getAttachmentsDir());
@@ -1041,13 +1044,30 @@ export async function registerRoutes(
       throw err;
     }
 
-    res.json(email);
+    // Only now that the email is stored with its files. Leaving this to the
+    // browser would keep a second copy in Drafts if it is closed too soon.
+    if (draftId && (await storage.getEmail(draftId))?.folder === "drafts") await storage.deleteEmail(draftId);
+
+    res.json({ ...email, undoSeconds });
 
     if (sendTime) {
       addLog(userId, "info", "Compose", `Email to ${to} scheduled for ${sendTime.toISOString()}`);
+    } else if (nextSendAt) {
+      sendAfterUndoWindow(storage, nextSendAt);
     } else {
       await deliverEmail(storage, email.id);
     }
+  });
+
+  app.post("/api/emails/:id/undo-send", requireAuth, async (req, res) => {
+    const storage = getUserStorage(req);
+    const email = await storage.getEmail(req.params.id);
+    if (!email) return res.status(404).json({ message: "Email not found" });
+    if (!(await undoSend(storage, email.id))) {
+      return res.status(409).json({ message: "It is too late to take this message back." });
+    }
+    addLog(req.session.userId!, "info", "Compose", `Took back "${email.subject}" before it was sent`);
+    res.json({ message: "Not sent, moved to Drafts" });
   });
 
   app.patch("/api/emails/:id/cancel-scheduled", requireAuth, async (req, res) => {
@@ -1139,7 +1159,7 @@ export async function registerRoutes(
   app.post("/api/drafts", requireAuth, async (req, res) => {
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
-    const { to, cc, bcc, subject, body, accountId, inReplyTo, references } = req.body || {};
+    const { to, cc, bcc, subject, body, accountId, inReplyTo, references, followUpDays } = req.body || {};
     const account = typeof accountId === "string" ? await storage.getAccount(accountId) : undefined;
     const draft = await storage.createEmail({
       sender: { name: "Me", email: "me@localmail.app" },
@@ -1157,6 +1177,7 @@ export async function registerRoutes(
       accountEmail: account?.email,
       inReplyTo: typeof inReplyTo === "string" ? inReplyTo : undefined,
       references: typeof references === "string" ? references : undefined,
+      followUpDays: Number.isInteger(followUpDays) ? followUpDays : undefined,
     });
     addLog(userId, "info", "Drafts", `Draft saved: "${draft.subject}"`);
     res.json(draft);
@@ -1167,7 +1188,7 @@ export async function registerRoutes(
     const existing = await storage.getEmail(req.params.id);
     if (!existing) return res.status(404).json({ message: "Draft not found" });
     if (existing.folder !== "drafts") return res.status(400).json({ message: "Not a draft" });
-    const { to, cc, bcc, subject, body, accountId, inReplyTo, references } = req.body || {};
+    const { to, cc, bcc, subject, body, accountId, inReplyTo, references, followUpDays } = req.body || {};
     const account = typeof accountId === "string" ? await storage.getAccount(accountId) : undefined;
     const updated = await storage.updateEmail(req.params.id, {
       to: parseDraftRecipients(to),
@@ -1181,8 +1202,42 @@ export async function registerRoutes(
       accountEmail: account?.email,
       inReplyTo: typeof inReplyTo === "string" ? inReplyTo : undefined,
       references: typeof references === "string" ? references : undefined,
+      followUpDays: Number.isInteger(followUpDays) ? followUpDays : undefined,
     });
     res.json(updated);
+  });
+
+  // Files are saved one by one, so that a large one can't stop the text from being saved.
+  app.post("/api/drafts/:id/attachments", requireAuth, async (req, res) => {
+    const storage = getUserStorage(req);
+    const parsed = composeAttachmentSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.message });
+    let file: ParsedAttachment;
+    try {
+      file = decodeAttachment(parsed.data);
+    } catch (err: any) {
+      return res.status(400).json({ message: err.message });
+    }
+    const draft = await storage.getEmail(req.params.id);
+    if (!draft) return res.status(404).json({ message: "Draft not found" });
+    if (draft.folder !== "drafts") return res.status(400).json({ message: "Not a draft" });
+    saveAttachmentsToDisk(draft.id, [file], storage.getAttachmentsDir());
+    const { content, ...info } = file;
+    await storage.updateEmail(draft.id, { attachments: [...(draft.attachments || []), info] });
+    res.json(info);
+  });
+
+  app.delete("/api/drafts/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
+    const storage = getUserStorage(req);
+    const draft = await storage.getEmail(req.params.id);
+    if (!draft) return res.status(404).json({ message: "Draft not found" });
+    if (draft.folder !== "drafts") return res.status(400).json({ message: "Not a draft" });
+    const attachment = draft.attachments?.find(a => a.id === req.params.attachmentId);
+    if (attachment) {
+      await storage.updateEmail(draft.id, { attachments: draft.attachments!.filter(a => a !== attachment) });
+      deleteAttachmentFile(draft.id, attachment, storage.getAttachmentsDir());
+    }
+    res.json({ message: "Deleted" });
   });
 
   app.delete("/api/drafts/:id", requireAuth, async (req, res) => {

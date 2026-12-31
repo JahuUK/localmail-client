@@ -1,7 +1,7 @@
 import type { MailAccount, InsertEmail, EmailAttachment } from "@shared/schema";
 import nodemailer from "nodemailer";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, writeFileSync, readdirSync } from "fs";
+import { existsSync, mkdirSync, writeFileSync, readdirSync, unlinkSync } from "fs";
 import { join } from "path";
 import { parseEmailInWorker } from "./workerPool.js";
 import { Pop3Client } from "./pop3Client.js";
@@ -70,6 +70,11 @@ export function getAttachmentPath(emailId: string, attachmentId: string, filenam
   const files = readdirSync(dir, { encoding: "utf-8" });
   const match = files.find(f => f.startsWith(attachmentId + "_"));
   return match ? join(dir, match) : null;
+}
+
+export function deleteAttachmentFile(emailId: string, attachment: EmailAttachment, baseDir: string): void {
+  const path = getAttachmentPath(emailId, attachment.id, attachment.filename, baseDir);
+  if (path) unlinkSync(path);
 }
 
 export async function testIncomingConnection(config: {
