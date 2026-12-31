@@ -1,12 +1,13 @@
 import { useState, useRef, useMemo, useEffect } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Trash2, Archive, Star, Clock, Mail, Tag, AlertCircle, ChevronRight, Paperclip, FolderInput,
+  Trash2, Archive, Inbox, Star, Clock, Mail, Tag, AlertCircle, ChevronRight, Paperclip, FolderInput,
   MailOpen, ShieldCheck, Ban,
 } from "lucide-react";
 import type { Email, EmailLabel, CustomFolder } from "@shared/schema";
 import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { SwipeRow, type SwipeAction } from "@/components/mail/swipe-row";
 import { RepliedIcon } from "@/components/mail/replied";
 import { FOLDERS, formatEmailDate } from "@/lib/mail";
 
@@ -117,6 +118,22 @@ export function EmailList({
     ...customFolders.map(cf => ({ id: `custom:${cf.id}`, label: cf.name })),
   ];
 
+  const swipeRight = (thread: Email[]): SwipeAction | undefined => {
+    const { folder } = thread[thread.length - 1];
+    const ids = thread.map(e => e.id);
+    // Moving a scheduled message anywhere would quietly stop it being sent
+    if (folder === "scheduled" || folder === "drafts") return undefined;
+    if (folder === "spam") return { label: "Not spam", icon: ShieldCheck, color: "#188038", run: () => onNotSpam(ids) };
+    if (folder === "archive" || folder === "trash") return { label: "Move to Inbox", icon: Inbox, color: "#1a73e8", run: () => onMoveToFolder(ids, "inbox") };
+    return { label: "Archive", icon: Archive, color: "#188038", run: () => onArchive(ids) };
+  };
+  const swipeLeft = (thread: Email[]): SwipeAction | undefined => {
+    const { folder } = thread[thread.length - 1];
+    if (folder === "scheduled") return undefined;
+    const isForever = thread.some(e => e.folder === "trash");
+    return { label: isForever ? "Delete forever" : "Delete", icon: Trash2, color: "#c5221f", asksFirst: isForever, run: () => onDelete(thread.map(e => e.id)) };
+  };
+
   const ctxIds = ctxMenu?.thread.map(e => e.id) || [];
   const ctxStarred = !!ctxMenu?.thread.some(e => e.isStarred);
   const ctxUnread = !!ctxMenu?.thread.some(e => e.isUnread);
@@ -137,7 +154,7 @@ export function EmailList({
   }
 
   return (
-    <div ref={parentRef} className="flex-1 overflow-y-auto overflow-x-hidden relative pb-20 md:pb-0">
+    <div ref={parentRef} data-scroller className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain relative pb-20 md:pb-0">
       <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, width: "100%", position: "relative" }}>
         {rowVirtualizer.getVirtualItems().map((virtualItem) => {
           const threadEmails = threads[virtualItem.index];
@@ -191,7 +208,8 @@ export function EmailList({
               data-testid={`email-row-${latestEmail.id}`}
             >
               {/* ── MOBILE CARD (visible below md breakpoint) ── */}
-              <div className="flex md:hidden items-start px-3 py-3 gap-1">
+              <SwipeRow key={latestEmail.id} right={swipeRight(threadEmails)} left={swipeLeft(threadEmails)}>
+              <div className="flex items-start px-3 py-3 gap-1">
                 {/* Checkbox */}
                 <label className="flex-shrink-0 -ml-3 -my-3 pl-3 pr-2 py-4" onClick={(e) => e.stopPropagation()}>
                   <input type="checkbox" checked={isSelected} onChange={() => onToggleSelect(ids)} className="block w-[18px] h-[18px] accent-[#1a73e8] cursor-pointer rounded-sm" data-testid={`checkbox-email-mobile-${latestEmail.id}`} />
@@ -271,6 +289,8 @@ export function EmailList({
                   )}
                 </div>
               </div>
+
+              </SwipeRow>
 
               {/* ── DESKTOP ROW (visible at md and above) ── */}
               <div className={`hidden md:flex items-center ${rowHeight} px-2 min-w-0 overflow-hidden`}>
