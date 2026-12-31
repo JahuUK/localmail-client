@@ -43,7 +43,7 @@ const GROUPS = [
     items: [
       { id: "organise", label: "Folders & labels", hint: "Create, rename, colours", icon: Folder, Panel: OrganisePanel },
       { id: "rules", label: "Rules", hint: "Sort incoming mail automatically", icon: Filter, Panel: RulesSettings },
-      { id: "retention", label: "Trash & spam", hint: "How long they are kept", icon: Trash2, Panel: RetentionPanel },
+      { id: "retention", label: "Trash & spam", hint: "Blocked senders, how long mail is kept", icon: Trash2, Panel: RetentionPanel },
     ],
   },
   {
