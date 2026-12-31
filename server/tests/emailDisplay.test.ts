@@ -69,6 +69,7 @@ test("plain text with addresses in brackets is not taken for HTML", () => {
 test("sender's CSS is adapted, and otherwise left alone", () => {
   const same = (url: string) => url;
   assert.equal(adaptCss("<!-- p.MsoNormal {margin:0} -->", same).trim(), "p.MsoNormal {margin:0}");
+  assert.ok(!adaptCss("<<!--!-- a{} </style><script> --!>", same).includes("<"));
   assert.equal(adaptCss("a{min-height:100vh;color:red}", same), "a{;color:red}");
   assert.equal(adaptCss("a{line-height:20px;height:40px}", same), "a{line-height:20px;height:40px}");
   assert.equal(adaptCss("background:url( 'cid:x' ) no-repeat", () => "/p"), 'background:url("/p") no-repeat');
