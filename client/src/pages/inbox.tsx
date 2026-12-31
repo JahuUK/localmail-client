@@ -107,7 +107,17 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { adoptSignature, applySignature, isBlankSignature, resolveSignature, wrapForwarded, type AppliedSignature } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
+
+type ComposeDefaults = {
+  to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
+  inReplyTo?: string; references?: string; accountEmail?: string;
+  accountId?: string;
+  draftId?: string;
+  // The body has been in an editor before, so its signature is already in place (or was deleted)
+  hasSignature?: boolean;
+};
 
 const FOLDERS = [
   { id: "inbox", label: "Inbox", icon: InboxIcon },
@@ -176,7 +186,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const debouncedSearch = useDebounced(searchQuery, 250);
   const [composeOpen, setComposeOpen] = useState(false);
-  const [composeDefaults, setComposeDefaults] = useState<{to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string; bcc?: string; accountId?: string; draftId?: string; hasSignature?: boolean} | null>(null);
+  const [composeDefaults, setComposeDefaults] = useState<ComposeDefaults | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [labelsExpanded, setLabelsExpanded] = useState(true);
   const [accountsExpanded, setAccountsExpanded] = useState(true);
@@ -702,7 +712,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       setComposeDefaults({
         to: selectedEmail.sender.email,
         subject: reSubject,
-        body: (settings?.signature ? `<br><br>${settings.signature}` : "") + quotedBody,
+        body: quotedBody,
         inReplyTo: selectedEmail.messageId,
         references: selectedEmail.messageId,
         accountEmail: selectedEmail.accountEmail,
@@ -726,7 +736,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       setComposeDefaults({
         to: toStr,
         subject: reSubject,
-        body: (settings?.signature ? `<br><br>${settings.signature}` : "") + quotedBody,
+        body: quotedBody,
         inReplyTo: selectedEmail.messageId,
         references: selectedEmail.messageId,
         accountEmail: selectedEmail.accountEmail,
@@ -746,7 +756,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       const fwdSubject = selectedEmail.subject.startsWith("Fwd:") ? selectedEmail.subject : `Fwd: ${selectedEmail.subject}`;
       setComposeDefaults({
         subject: fwdSubject,
-        body: (settings?.signature ? `<br><br>${settings.signature}` : "") + fwdHeader + sanitizeForCompose(full.bodyHtml || full.body),
+        body: wrapForwarded(fwdHeader + sanitizeForCompose(full.bodyHtml || full.body)),
       });
       setComposeOpen(true);
     } catch {}
@@ -2298,12 +2308,13 @@ function ThreadView({
   onStar: (id: string) => void;
   onToggleRead: (id: string, isUnread: boolean) => void;
   clockFormat: "12h" | "24h";
-  onOpenCompose: (defaults: { to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string }) => void;
+  onOpenCompose: (defaults: ComposeDefaults) => void;
 }) {
   const sorted = useMemo(() =>
     [...emails].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()),
     [emails]
   );
+  const accountsQuery = useQuery<MailAccount[]>({ queryKey: ["/api/accounts"] });
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set([sorted[sorted.length - 1]?.id]));
 
   const toggleExpanded = (id: string) => {
@@ -2322,14 +2333,16 @@ function ThreadView({
     return div.innerHTML;
   };
 
+  const sanitizeForCompose = (html: string) => DOMPurify.sanitize(html, {
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
+    ALLOW_DATA_ATTR: false,
+  });
+
   const buildQuotedBody = (em: Email, fullBody: string) => {
     const dateStr = escapeHtml(format(new Date(em.date), "EEE, MMM d, yyyy 'at' h:mm a"));
     const senderStr = `${escapeHtml(em.sender.name)} &lt;${escapeHtml(em.sender.email)}&gt;`;
-    const sanitized = DOMPurify.sanitize(fullBody, {
-      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
-      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
-      ALLOW_DATA_ATTR: false,
-    });
+    const sanitized = sanitizeForCompose(fullBody);
     return `<br><br><div class="gmail_quote"><div style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex"><p>On ${dateStr}, ${senderStr} wrote:</p>${sanitized}</div></div>`;
   };
 
@@ -2340,11 +2353,14 @@ function ThreadView({
       subject: reSubject,
       body: buildQuotedBody(fullEmail, fullEmail.bodyHtml || fullEmail.body),
       inReplyTo: fullEmail.messageId,
+      accountEmail: fullEmail.accountEmail,
     });
   };
 
   const handleReplyAll = (fullEmail: Email) => {
+    const myAccounts = (accountsQuery.data || []).map(a => a.email.toLowerCase());
     const allTo = [fullEmail.sender, ...(fullEmail.to || []), ...(fullEmail.cc || [])]
+      .filter(p => !myAccounts.includes(p.email.toLowerCase()))
       .filter((p, i, arr) => arr.findIndex(x => x.email === p.email) === i)
       .map(p => p.email)
       .join(", ");
@@ -2354,6 +2370,7 @@ function ThreadView({
       subject: reSubject,
       body: buildQuotedBody(fullEmail, fullEmail.bodyHtml || fullEmail.body),
       inReplyTo: fullEmail.messageId,
+      accountEmail: fullEmail.accountEmail,
     });
   };
 
@@ -2364,7 +2381,7 @@ function ThreadView({
     const fwdSubject = fullEmail.subject.startsWith("Fwd:") ? fullEmail.subject : `Fwd: ${fullEmail.subject}`;
     onOpenCompose({
       subject: fwdSubject,
-      body: fwdHeader + (fullEmail.bodyHtml || `<pre>${fullEmail.body}</pre>`),
+      body: wrapForwarded(fwdHeader + sanitizeForCompose(fullEmail.bodyHtml || `<pre>${escapeHtml(fullEmail.body)}</pre>`)),
     });
   };
 
@@ -2667,12 +2684,12 @@ function EmailView({
   sendCancellation: number;
   defaultSendAccountId: string;
   replyStyle: "popout" | "inline";
-  onPopOutCompose: (defaults: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string}) => void;
+  onPopOutCompose: (defaults: ComposeDefaults) => void;
 }) {
   const [viewMode, setViewMode] = useState<"html" | "text">("html");
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [inlineReplyMode, setInlineReplyMode] = useState<"reply" | "replyAll" | "forward" | null>(null);
-  const [inlineReplyDefaults, setInlineReplyDefaults] = useState<{to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string} | null>(null);
+  const [inlineReplyDefaults, setInlineReplyDefaults] = useState<ComposeDefaults | null>(null);
   const [inlineReplyKey, setInlineReplyKey] = useState(0);
   const [linkConfirmUrl, setLinkConfirmUrl] = useState<string | null>(null);
   const getLabelById = (id: string) => labels.find(l => l.id === id);
@@ -2861,7 +2878,7 @@ function EmailView({
     try {
       const res = await fetch(`/api/emails/${email.id}`, { credentials: "include" });
       const full = await res.json();
-      let defaults: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string} = {};
+      let defaults: ComposeDefaults = {};
 
       if (mode === "reply") {
         const quotedBody = buildQuotedBody(email, full.bodyHtml || full.body);
@@ -2869,7 +2886,7 @@ function EmailView({
         defaults = {
           to: email.sender.email,
           subject: reSubject,
-          body: (signature ? `<br><br>${signature}` : "") + quotedBody,
+          body: quotedBody,
           inReplyTo: email.messageId,
           references: email.messageId,
           accountEmail: email.accountEmail,
@@ -2884,7 +2901,7 @@ function EmailView({
         defaults = {
           to: allTo.map(r => r.email).join(", "),
           subject: reSubject,
-          body: (signature ? `<br><br>${signature}` : "") + quotedBody,
+          body: quotedBody,
           inReplyTo: email.messageId,
           references: email.messageId,
           accountEmail: email.accountEmail,
@@ -2895,7 +2912,7 @@ function EmailView({
         const fwdHeader = `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(email.sender.name)} &lt;${escapeHtml(email.sender.email)}&gt;<br>Date: ${dateStr}<br>Subject: ${escapeHtml(email.subject)}<br>To: ${toStr}<br><br>`;
         defaults = {
           subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
-          body: (signature ? `<br><br>${signature}` : "") + fwdHeader + sanitizeForCompose(full.bodyHtml || full.body),
+          body: wrapForwarded(fwdHeader + sanitizeForCompose(full.bodyHtml || full.body)),
         };
       }
 
@@ -2909,7 +2926,7 @@ function EmailView({
     } catch {}
   };
 
-  const handlePopOut = (currentState: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string}) => {
+  const handlePopOut = (currentState: ComposeDefaults) => {
     setInlineReplyMode(null);
     setInlineReplyDefaults(null);
     onPopOutCompose(currentState);
@@ -3262,6 +3279,7 @@ function EmailView({
               email={email}
               smtpAccounts={smtpAccounts}
               defaultSendAccountId={defaultSendAccountId}
+              signature={signature}
               sendCancellation={sendCancellation}
               onClose={handleInlineClose}
               onPopOut={handlePopOut}
@@ -3434,24 +3452,31 @@ function ChipInput({
   );
 }
 
+const SIGNATURE_KEPT_TOAST = {
+  title: "Signature not changed",
+  description: "You edited the signature in this message, so it was left as it is.",
+};
+
 function InlineReplyComposer({
   mode,
   defaults,
   email,
   smtpAccounts,
   defaultSendAccountId,
+  signature: defaultSignature,
   sendCancellation,
   onClose,
   onPopOut,
 }: {
   mode: "reply" | "replyAll" | "forward";
-  defaults: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string};
+  defaults: ComposeDefaults;
   email: Email;
   smtpAccounts: Pop3Account[];
   defaultSendAccountId: string;
+  signature: string;
   sendCancellation: number;
   onClose: () => void;
-  onPopOut: (state: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string}) => void;
+  onPopOut: (state: ComposeDefaults) => void;
 }) {
   const [to, setTo] = useState(defaults.to || "");
   const [cc, setCc] = useState(defaults.cc || "");
@@ -3498,8 +3523,11 @@ function InlineReplyComposer({
     });
   };
 
+  // Pre-select once: the accounts are refreshed regularly, which must not undo the user's choice
+  const accountChosenRef = useRef(false);
   useEffect(() => {
-    if (smtpAccounts.length > 0) {
+    if (smtpAccounts.length > 0 && !accountChosenRef.current) {
+      accountChosenRef.current = true;
       if (defaultSendAccountId === "__smart__" && defaults.accountEmail) {
         const match = smtpAccounts.find(a => a.email.toLowerCase() === defaults.accountEmail!.toLowerCase());
         setSelectedAccountId(match?.id || "");
@@ -3532,6 +3560,16 @@ function InlineReplyComposer({
       }
     });
   }, []);
+
+  const signature = resolveSignature(smtpAccounts, selectedAccountId, defaultSignature);
+  const appliedSignatureRef = useRef<AppliedSignature | null>(null);
+  useEffect(() => {
+    if (!editorRef.current) return;
+    const { applied, kept } = applySignature(editorRef.current, appliedSignatureRef.current, signature);
+    appliedSignatureRef.current = applied;
+    syncBody();
+    if (kept) toast(SIGNATURE_KEPT_TOAST);
+  }, [signature]);
 
   const syncBody = () => {
     if (editorRef.current) {
@@ -3755,6 +3793,8 @@ function InlineReplyComposer({
     inReplyTo: defaults.inReplyTo,
     references: defaults.references,
     accountEmail: defaults.accountEmail,
+    accountId: selectedAccountId,
+    hasSignature: true,
   });
 
   const modeLabel = mode === "reply" ? "Reply" : mode === "replyAll" ? "Reply All" : "Forward";
@@ -4126,19 +4166,19 @@ function CreateLabelButton() {
   );
 }
 
-function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendAccountId, defaults }: {
+function ComposePanel({ open, onClose, signature: defaultSignature, sendCancellation, defaultSendAccountId, defaults }: {
   open: boolean; onClose: () => void;
   signature: string;
   sendCancellation: number;
   defaultSendAccountId: string;
-  defaults?: {to?: string; cc?: string; subject?: string; body?: string; inReplyTo?: string; references?: string; accountEmail?: string; bcc?: string; accountId?: string; draftId?: string; hasSignature?: boolean} | null;
+  defaults?: ComposeDefaults | null;
 }) {
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
   const [bcc, setBcc] = useState("");
   const [showCcBcc, setShowCcBcc] = useState(false);
   const [subject, setSubject] = useState("");
-  const [body, setBody] = useState(signature ? `<br><br>${signature}` : "");
+  const [body, setBody] = useState("");
 
   const [expanded, setExpanded] = useState(false);
   const [initialized, setInitialized] = useState(false);
@@ -4193,6 +4233,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
     });
   };
 
+  const appliedSignatureRef = useRef<AppliedSignature | null>(null);
   const defaultsAppliedRef = useRef(false);
   useEffect(() => {
     if (open && defaults && !defaultsAppliedRef.current) {
@@ -4226,6 +4267,7 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
     if (!open) {
       defaultsAppliedRef.current = false;
       userHasEditedRef.current = false;
+      appliedSignatureRef.current = null;
       quotedContentRef.current = "";
       setQuotedContent("");
       setShowQuotedText(false);
@@ -4268,8 +4310,8 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
 
   useEffect(() => {
     if (open && !initialized && smtpAccounts.length > 0) {
-      if (defaults?.accountId) {
-        setSelectedAccountId(smtpAccounts.some(a => a.id === defaults.accountId) ? defaults.accountId : "");
+      if (defaults?.accountId !== undefined) {
+        setSelectedAccountId(defaults.accountId);
       } else if (defaultSendAccountId === "__smart__" && defaults?.accountEmail) {
         const match = smtpAccounts.find(a => a.email.toLowerCase() === defaults.accountEmail!.toLowerCase());
         setSelectedAccountId(match?.id || "");
@@ -4286,20 +4328,28 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
 
   useEffect(() => { draftIdRef.current = draftId; }, [draftId]);
 
+  const signature = resolveSignature(smtpAccounts, selectedAccountId, defaultSignature);
+  // Wait for the account to be pre-selected, so that the last message's account isn't used
+  const accountReady = initialized || (accountsQuery.isFetched && smtpAccounts.length === 0);
   useEffect(() => {
-    if (open && editorRef.current && !defaults?.hasSignature) {
-      const initialContent = signature ? `<br><br>${signature}` : "";
-      if (!editorRef.current.innerHTML || editorRef.current.innerHTML === "<br>") {
-        editorRef.current.innerHTML = initialContent;
-      }
+    if (!open || !accountReady || !editorRef.current) return;
+    if (defaults?.hasSignature && !appliedSignatureRef.current) {
+      appliedSignatureRef.current = adoptSignature(editorRef.current, signature);
+      return;
     }
-  }, [open, signature]);
+    const { applied, kept } = applySignature(editorRef.current, appliedSignatureRef.current, signature);
+    appliedSignatureRef.current = applied;
+    syncBody();
+    if (kept) toast(SIGNATURE_KEPT_TOAST);
+  }, [open, accountReady, signature]);
 
   const refreshDrafts = () => {
     queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/emails") });
   };
 
-  const hasContent = to || subject || (body && body !== `<br><br>${signature}` && body.replace(/<[^>]*>/g, "").trim() !== signature.trim() && body.replace(/<[^>]*>/g, "").trim() !== "");
+  const textOf = (html: string) => (new DOMParser().parseFromString(html, "text/html").body.textContent || "").trim();
+  const bodyText = textOf(body);
+  const hasContent = to || subject || (bodyText !== "" && bodyText !== textOf(appliedSignatureRef.current?.rendered || ""));
 
   /** Saves the message as a draft. Answers false if it could not be saved. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
@@ -4352,13 +4402,13 @@ function ComposePanel({ open, onClose, signature, sendCancellation, defaultSendA
 
   const resetForm = () => {
     setTo(""); setCc(""); setBcc(""); setShowCcBcc(false);
-    setSubject(""); setBody(signature ? `<br><br>${signature}` : "");
+    setSubject(""); setBody("");
     setAttachments([]); setShowFontMenu(false);
     setDraftId(null); draftIdRef.current = null; setExpanded(false);
     setInReplyTo(undefined); setReferences(undefined);
     setContactSuggestions([]); setActiveContactField(null); setContactQuery("");
     setScheduledFor(""); setShowScheduleMenu(false);
-    if (editorRef.current) editorRef.current.innerHTML = signature ? `<br><br>${signature}` : "";
+    if (editorRef.current) editorRef.current.innerHTML = "";
   };
 
   const searchContacts = (query: string) => {
@@ -6991,6 +7041,101 @@ function SignatureEditor({ value, onChange }: { value: string; onChange: (html: 
   );
 }
 
+function SignatureSettings({ defaultSignature, onDefaultChange }: { defaultSignature: string; onDefaultChange: (html: string) => void }) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [accountId, setAccountId] = useState("");
+  const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // Lets "Use its own" bring back what "Use the default" replaced
+  const replacedRef = useRef<Record<string, string>>({});
+
+  const accountsQuery = useQuery<MailAccount[]>({ queryKey: ["/api/accounts"] });
+  const accounts = (accountsQuery.data || []).filter(a => a.smtpHost);
+  const account = accounts.find(a => a.id === accountId);
+
+  const save = (id: string, signature: string | undefined) => {
+    queryClient.setQueryData<MailAccount[]>(["/api/accounts"], old => old?.map(a => a.id === id ? { ...a, signature } : a));
+    clearTimeout(saveTimersRef.current[id]);
+    saveTimersRef.current[id] = setTimeout(async () => {
+      try {
+        await apiRequest("PUT", `/api/accounts/${id}/signature`, { signature: signature ?? null });
+      } catch (err: any) {
+        toast({ title: "Failed to save signature", description: err.message, variant: "destructive" });
+      }
+    }, 300);
+  };
+
+  const summary = (a: MailAccount) =>
+    a.signature === undefined ? "" : isBlankSignature(a.signature) ? " — no signature" : " — own signature";
+
+  return (
+    <div className="space-y-3">
+      {accounts.length > 0 && (
+        <select
+          value={account ? accountId : ""}
+          onChange={(e) => setAccountId(e.target.value)}
+          className="w-full border border-[#dadce0] rounded-lg p-2.5 text-sm outline-none focus:border-[#0b57d0] bg-white"
+          aria-label="Signature to edit"
+          data-testid="select-signature-account"
+        >
+          <option value="">Default signature</option>
+          {accounts.map(a => (
+            <option key={a.id} value={a.id}>{a.name} ({a.email}){summary(a)}</option>
+          ))}
+        </select>
+      )}
+
+      {!account ? (
+        <>
+          <SignatureEditor key="default" value={defaultSignature} onChange={onDefaultChange} />
+          {accounts.length > 0 && (
+            <p className="text-xs text-[#5f6368]">Used by every account that doesn't have its own signature. Pick an account above to give it one.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex gap-3 flex-wrap">
+            <button
+              onClick={() => {
+                if (account.signature === undefined) return;
+                replacedRef.current[account.id] = account.signature;
+                save(account.id, undefined);
+              }}
+              className={PILL(account.signature === undefined)}
+              data-testid="button-signature-use-default"
+            >
+              Use the default
+            </button>
+            <button
+              onClick={() => {
+                if (account.signature === undefined) save(account.id, replacedRef.current[account.id] ?? defaultSignature);
+              }}
+              className={PILL(account.signature !== undefined)}
+              data-testid="button-signature-use-own"
+            >
+              Use its own
+            </button>
+          </div>
+          {account.signature !== undefined ? (
+            <>
+              <SignatureEditor key={account.id} value={account.signature} onChange={(html) => save(account.id, html)} />
+              <p className="text-xs text-[#5f6368]">Leave this empty to send from {account.email} without a signature.</p>
+            </>
+          ) : isBlankSignature(defaultSignature) ? (
+            <p className="text-xs text-[#5f6368]">There is no default signature, so emails from {account.email} have none.</p>
+          ) : (
+            <div
+              className="compose-editor border border-[#e8eaed] rounded-lg bg-[#f8f9fa] px-3 py-2.5 text-sm text-[#5f6368] break-words"
+              data-testid="preview-default-signature"
+              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(defaultSignature) }}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function ComposingPanel() {
   const { s, update, isPending } = useSettingsPanel();
   if (!s) return <div className="p-8 text-sm text-[#5f6368]">Loading…</div>;
@@ -7030,8 +7175,8 @@ function ComposingPanel() {
 
       <Separator />
 
-      <SettingSection label="Email signature" description="Automatically appended to the bottom of every new email you write">
-        <SignatureEditor value={s.signature || ""} onChange={(html) => update({ signature: html })} />
+      <SettingSection label="Email signatures" description="Added to new emails, replies and forwards. Changing the From account while you write swaps the signature too.">
+        <SignatureSettings defaultSignature={s.signature || ""} onDefaultChange={(html) => update({ signature: html })} />
       </SettingSection>
     </div>
   );

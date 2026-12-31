@@ -86,6 +86,8 @@ export const mailAccountSchema = z.object({
   lastFetched: z.string().nullable(),
   autoFetchEnabled: z.boolean().optional(),
   autoFetchInterval: z.number().optional(),
+  // Absent: the default signature from the settings. Empty: no signature.
+  signature: z.string().optional(),
 });
 
 export type MailAccount = z.infer<typeof mailAccountSchema>;

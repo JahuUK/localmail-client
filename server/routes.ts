@@ -1360,6 +1360,18 @@ export async function registerRoutes(
     res.json({ ...account, password: "****", smtpPassword: account.smtpPassword ? "****" : undefined });
   });
 
+  // Separate from the PATCH above, which restarts the account's mail checks.
+  app.put("/api/accounts/:id/signature", requireAuth, async (req, res) => {
+    const storage = getUserStorage(req);
+    const { signature } = req.body || {};
+    if (signature !== null && typeof signature !== "string") {
+      return res.status(400).json({ message: "Signature must be text, or null to use the default" });
+    }
+    const account = await storage.updateAccount(req.params.id as string, { signature: signature ?? undefined });
+    if (!account) return res.status(404).json({ message: "Account not found" });
+    res.json({ signature: account.signature ?? null });
+  });
+
   app.delete("/api/accounts/:id", requireAuth, async (req, res) => {
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
