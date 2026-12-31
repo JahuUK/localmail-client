@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { ListSearch, SEARCH_FROM } from "@/components/settings/review-list";
 import { ConfirmRemove } from "@/components/settings/shared";
 
 const FOLDER_COLORS = ["#5f6368", "#1a73e8", "#16a765", "#f5a623", "#a142f4", "#e37400", "#e91e63", "#4caf50", "#00bcd4", "#795548"];
@@ -117,6 +118,9 @@ export function FoldersSettings() {
   const foldersQuery = useQuery<CustomFolder[]>({ queryKey: ["/api/custom-folders"] });
   const folders = foldersQuery.data || [];
 
+  const [search, setSearch] = useState("");
+  const query = folders.length < SEARCH_FROM ? "" : search.trim().toLowerCase();
+  const shown = folders.filter(x => x.name.toLowerCase().includes(query));
   const [removingId, setRemovingId] = useState<string | null>(null);
   const removing = folders.find(x => x.id === removingId);
   const [newName, setNewName] = useState("");
@@ -164,8 +168,10 @@ export function FoldersSettings() {
     <div className="space-y-6">
       <p className="text-xs text-[#5f6368]">An email sits in one folder. Click a folder&apos;s name to rename it, or its colour to change it. On a computer you can drag emails onto folders in the sidebar.</p>
 
+      {folders.length >= SEARCH_FROM && <ListSearch value={search} onChange={setSearch} label={`Search ${folders.length} folders`} testId="input-folders-search" />}
       <div className="space-y-2">
-        {folders.map(f => (
+        {folders.length > 0 && shown.length === 0 && <p className="text-sm text-[#5f6368] py-4 text-center">No folders match "{search.trim()}"</p>}
+        {shown.map(f => (
           <FolderRow
             key={f.id}
             folder={f}

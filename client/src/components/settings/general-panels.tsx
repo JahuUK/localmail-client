@@ -1,10 +1,9 @@
-import { useState } from "react";
-import { X } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
   useSettingsPanel, GroupHeading, PILL, SettingSection, SettingsLoading, SettingsPage, ToggleRow,
 } from "@/components/settings/shared";
+import { BlockedSenders } from "@/components/settings/blocked-senders";
+import { ReviewList } from "@/components/settings/review-list";
 import { DeviceNotifications, InstallApp } from "@/components/settings/device-notifications";
 
 // ─── Appearance panel ─────────────────────────────────────────────────────────
@@ -99,20 +98,14 @@ export function AppearancePanel() {
 
 export function SecurityPanel() {
   const { s, update, isPending } = useSettingsPanel();
-  const [newDomain, setNewDomain] = useState("");
   if (!s) return <SettingsLoading />;
 
   const trustedDomains: string[] = s.trustedDomains || [];
 
-  const removeTrustedDomain = (domain: string) => {
-    update({ trustedDomains: trustedDomains.filter(d => d !== domain) });
-  };
-
-  const addTrustedDomain = () => {
-    const d = newDomain.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
-    if (!d || trustedDomains.includes(d)) { setNewDomain(""); return; }
-    update({ trustedDomains: [...trustedDomains, d] });
-    setNewDomain("");
+  const addTrustedDomain = (text: string) => {
+    const d = text.toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
+    if (d && !trustedDomains.includes(d)) update({ trustedDomains: [...trustedDomains, d] });
+    return true;
   };
 
   return (
@@ -152,36 +145,18 @@ export function SecurityPanel() {
       />
 
       {s.confirmExternalLinks !== false && (
-        <SettingSection label="Trusted domains" description="Links to these domains will open directly without confirmation. Domains are added automatically when you click 'Don't warn me again' in the link dialog.">
-          <div className="space-y-2">
-            {trustedDomains.length === 0 ? (
-              <p className="text-sm text-[#5f6368] italic">No trusted domains yet. Open an email link and tick "Don't warn me again" to add one.</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {trustedDomains.map(domain => (
-                  <div key={domain} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#e8f0fe] border border-[#c5d8fd] rounded-full text-sm text-[#1a73e8] font-medium">
-                    <span data-testid={`trusted-domain-${domain}`}>{domain}</span>
-                    <button onClick={() => removeTrustedDomain(domain)} className="text-[#5f6368] hover:text-[#c5221f] transition-colors" data-testid={`remove-trusted-domain-${domain}`} title="Remove">
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="flex gap-2 pt-1">
-              <input
-                type="text"
-                value={newDomain}
-                onChange={(e) => setNewDomain(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") addTrustedDomain(); }}
-                placeholder="example.com"
-                className="flex-1 px-3 py-2 text-sm border border-[#dadce0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:border-transparent"
-                data-testid="input-new-trusted-domain"
-              />
-              <Button size="sm" onClick={addTrustedDomain} disabled={!newDomain.trim()} data-testid="button-add-trusted-domain">Add</Button>
-            </div>
-          </div>
-        </SettingSection>
+        <ReviewList
+          title="Trusted domains"
+          noun={["domain", "domains"]}
+          items={trustedDomains}
+          empty={`Links to a trusted domain open without asking. Tick "Don't warn me again" when you open a link to add one.`}
+          placeholder="example.com"
+          addLabel="Add"
+          onAdd={addTrustedDomain}
+          onRemove={(domains) => update({ trustedDomains: trustedDomains.filter(d => !domains.includes(d)) })}
+          removeNote="LocalMail will ask again before it opens links to them."
+          testId="trusted-domains"
+        />
       )}
     </SettingsPage>
   );
@@ -297,7 +272,11 @@ export function RetentionPanel() {
   if (!s) return <SettingsLoading />;
 
   return (
-    <SettingsPage title="Trash & spam" subtitle="How long deleted and spam emails are kept before they are removed for good" isPending={isPending}>
+    <SettingsPage title="Trash & spam" subtitle="Who is blocked, and how long deleted and spam emails are kept" isPending={isPending}>
+      <BlockedSenders />
+
+      <Separator />
+
       <SettingSection label="Trash retention" description="Emails moved to Trash are permanently deleted after this period">
         <div className="flex gap-3 flex-wrap">
           {[30, 60, 90, 180].map(days => (

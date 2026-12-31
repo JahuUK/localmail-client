@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { ListSearch, SEARCH_FROM } from "@/components/settings/review-list";
 import { ConfirmRemove } from "@/components/settings/shared";
 
 function LabelRow({ label, colors, onUpdate, onDelete }: { label: EmailLabel; colors: string[]; onUpdate: (id: string, updates: Partial<EmailLabel>) => void; onDelete: (id: string) => void }) {
@@ -131,6 +132,9 @@ export function LabelsSettings() {
 
   const COLORS = ["#1a73e8", "#16a765", "#f5a623", "#a142f4", "#e37400", "#e91e63", "#4caf50", "#00bcd4", "#795548", "#607d8b"];
 
+  const [search, setSearch] = useState("");
+  const query = labels.length < SEARCH_FROM ? "" : search.trim().toLowerCase();
+  const shown = labels.filter(x => x.name.toLowerCase().includes(query));
   const [removingId, setRemovingId] = useState<string | null>(null);
   const removing = labels.find(x => x.id === removingId);
   const [newName, setNewName] = useState("");
@@ -185,8 +189,10 @@ export function LabelsSettings() {
       <p className="text-xs text-[#5f6368]">An email can have several labels. Click a label&apos;s name to rename it, or its colour to change it.</p>
 
       {/* Existing labels */}
+      {labels.length >= SEARCH_FROM && <ListSearch value={search} onChange={setSearch} label={`Search ${labels.length} labels`} testId="input-labels-search" />}
       <div className="space-y-2">
-        {labels.map(label => (
+        {labels.length > 0 && shown.length === 0 && <p className="text-sm text-[#5f6368] py-4 text-center">No labels match "{search.trim()}"</p>}
+        {shown.map(label => (
           <LabelRow
             key={label.id}
             label={label}
