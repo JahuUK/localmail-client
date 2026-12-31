@@ -3,6 +3,7 @@ import { Bell, BellOff, Loader2, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingSection } from "@/components/settings/shared";
 import { useToast } from "@/hooks/use-toast";
+import { isInstalledApp, isIos } from "@/lib/ios";
 import {
   canInstall, getPushState, install, onInstallChange, sendTestPush, turnOffPush, turnOnPush, type PushState,
 } from "@/lib/push";
@@ -26,15 +27,23 @@ const STATES: Record<PushState, { title: string; text: React.ReactNode }> = {
   },
   "blocked": {
     title: "Blocked by the browser",
-    text: "Allow notifications for LocalMail in the browser's site settings, then come back here.",
+    text: isIos
+      ? "Open the iPhone's Settings app, then Notifications, LocalMail, and allow them. Then come back here."
+      : "Allow notifications for LocalMail in the browser's site settings, then come back here.",
   },
   "needs-https": {
     title: "Needs a secure address",
     text: <>Browsers only allow notifications on an https:// address, and this one is http://. Tailscale can give LocalMail a private https:// address. <GuideLink /></>,
   },
+  "needs-install": {
+    title: "Add LocalMail to the Home Screen first",
+    text: "iPhones only allow notifications from an app on the Home Screen. The steps are below. Then open LocalMail from its new icon and come back here.",
+  },
   "unsupported": {
     title: "Not supported here",
-    text: "This browser can't show notifications from a web app. Chrome on Android can.",
+    text: isIos
+      ? "Update this iPhone to iOS 16.4 or later to get notifications."
+      : "This browser can't show notifications from a web app. Chrome on Android can.",
   },
 };
 
@@ -93,7 +102,7 @@ export function DeviceNotifications({ enabled }: { enabled: boolean }) {
         )}
       </div>
       <p className="text-xs text-[#5f6368]">
-        Your browser's notification service (Google's, for Chrome) only passes on an encrypted signal that mail has arrived. This device
+        Your browser's notification service (Google's for Chrome, Apple's for iPhone) only passes on an encrypted signal that mail has arrived. This device
         then gets the sender and subject straight from LocalMail. If it can't reach LocalMail, the notification just says there is new mail.
       </p>
     </SettingSection>
@@ -103,7 +112,7 @@ export function DeviceNotifications({ enabled }: { enabled: boolean }) {
 /** Offers to install LocalMail as an app, when the browser says it can be. */
 export function InstallApp() {
   const installable = useSyncExternalStore(onInstallChange, canInstall);
-  const isInstalled = window.matchMedia("(display-mode: standalone)").matches;
+  const isInstalled = isInstalledApp();
   return (
     <SettingSection label="LocalMail as an app" description="Gives LocalMail its own icon and window, on a phone or a computer">
       {isInstalled ? (
@@ -113,6 +122,13 @@ export function InstallApp() {
           <Smartphone className="h-4 w-4" />
           Install LocalMail
         </Button>
+      ) : isIos ? (
+        <ol className="text-sm text-[#5f6368] list-decimal pl-5 space-y-1" data-testid="text-ios-install">
+          <li>In Safari, tap the Share button. On newer iPhones it is behind the ••• button.</li>
+          <li>Scroll down and tap Add to Home Screen.</li>
+          <li>If there is an Open as Web App switch, leave it on. Tap Add.</li>
+          <li>Open LocalMail from its new icon and sign in again.</li>
+        </ol>
       ) : (
         <p className="text-sm text-[#5f6368]">
           {window.isSecureContext

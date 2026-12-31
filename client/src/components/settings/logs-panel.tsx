@@ -2,6 +2,7 @@ import { useState, useRef, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useConnection } from "@/lib/connection";
+import { isInstalledApp, isIos } from "@/lib/ios";
 import { Search, X, AlertCircle, ExternalLink, Loader2, Code } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -180,14 +181,17 @@ export function LogsPanel() {
         </label>
         <div className="flex items-center gap-2">
           <span className="text-xs text-[#5f6368]">{logs.length} shown</span>
-          <button
-            onClick={() => window.open("/logs", "localmail-logs", "width=1000,height=600")}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2d2d2d] hover:bg-[#3d3d3d] text-gray-400 hover:text-gray-200 text-xs font-medium transition-colors border border-[#404040]"
-            data-testid="button-open-logs-window"
-          >
-            <ExternalLink className="w-3 h-3" />
-            Pop out
-          </button>
+          {/* The installed iPhone app has no second window to come back from */}
+          {!(isIos && isInstalledApp()) && (
+            <button
+              onClick={() => window.open("/logs", "localmail-logs", "width=1000,height=600")}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2d2d2d] hover:bg-[#3d3d3d] text-gray-400 hover:text-gray-200 text-xs font-medium transition-colors border border-[#404040]"
+              data-testid="button-open-logs-window"
+            >
+              <ExternalLink className="w-3 h-3" />
+              Pop out
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { saveBlob } from "@/lib/ios";
 import { Clock, Loader2, Download, CloudUpload, RotateCcw, Play } from "lucide-react";
 import { format } from "date-fns";
 import type { BackupConfig } from "@shared/schema";
@@ -164,17 +165,9 @@ export function BackupSettings() {
       const res = await fetch("/api/backup/local/download", { credentials: "include" });
       if (!res.ok) throw new Error("Failed to download backup");
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
       const disposition = res.headers.get("Content-Disposition");
       const match = disposition?.match(/filename="(.+)"/);
-      a.download = match?.[1] || "localmail-backup.zip";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      toast({ title: "Backup downloaded successfully" });
+      if (saveBlob(blob, match?.[1] || "localmail-backup.zip")) toast({ title: "Backup downloaded successfully" });
     } catch (err: any) {
       toast({ title: "Download failed", description: err.message, variant: "destructive" });
     } finally {

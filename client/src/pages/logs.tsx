@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { saveBlob } from "@/lib/ios";
 import { useConnection } from "@/lib/connection";
 import { Trash2, Loader2, AlertCircle, Code, Pause, Play, Download, ArrowDown } from "lucide-react";
 import localMailLogo from "@/assets/localmail.png";
@@ -87,12 +88,7 @@ export default function LogsPage() {
       return `${dateStr} ${timeStr} [${levelBadge(log.level).trim()}] ${log.source} ${log.message}`;
     });
     const blob = new Blob([lines.join("\n")], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `localmail-logs-${new Date().toISOString().slice(0, 10)}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    saveBlob(blob, `localmail-logs-${new Date().toISOString().slice(0, 10)}.txt`);
   };
 
   const errorCount = logs.filter(l => l.level === "error").length;

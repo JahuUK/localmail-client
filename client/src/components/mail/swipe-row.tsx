@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode, type TouchEvent } from "react";
 import type { LucideIcon } from "lucide-react";
+import { isIos } from "@/lib/ios";
 
 export type SwipeAction = {
   label: string;
@@ -12,6 +13,8 @@ export type SwipeAction = {
 
 const START_PX = 10;
 const COMMIT_SHARE = 0.3;
+/** iPhones go back or forward when a swipe starts at the edge of the screen */
+const IOS_EDGE_PX = 24;
 /** If the row is still here after this long, the action did not go through */
 const GIVE_UP_MS = 4000;
 
@@ -55,6 +58,8 @@ export function SwipeRow({ right, left, children }: { right?: SwipeAction; left?
   const onTouchStart = (e: TouchEvent) => {
     swiping.current = false;
     if (done.current || e.touches.length !== 1) { start.current = null; return; }
+    const fromEdge = Math.min(e.touches[0].clientX, window.innerWidth - e.touches[0].clientX);
+    if (isIos && fromEdge < IOS_EDGE_PX) { start.current = null; return; }
     clearTimeout(timer.current);
     start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };

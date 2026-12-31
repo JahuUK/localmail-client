@@ -4,6 +4,7 @@
 
 const TAG = "localmail-new";
 const LOOKUP_TIMEOUT_MS = 8000;
+const APPLE_LOOKUP_TIMEOUT_MS = 4000;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
@@ -27,16 +28,16 @@ function showTest() {
 }
 
 /**
- * The push message holds only ids, because it passes through Google. Sender and
+ * The push message holds only ids, because it passes through Google or Apple. Sender and
  * subject come straight from LocalMail, over the same private address as the app.
  */
-async function lookUp(ids) {
+async function lookUp(ids, timeout) {
   if (ids.length === 0) return null;
   try {
     const res = await fetch(`/api/push/emails?ids=${ids.join(",")}`, {
       credentials: "include",
       cache: "no-store",
-      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
     return res.ok ? await res.json() : null;
   } catch {
@@ -44,16 +45,30 @@ async function lookUp(ids) {
   }
 }
 
+/**
+ * Safari takes the permission away after a few push messages that didn't show a
+ * notification at once. So there it always shows one, and waits less for details.
+ */
+async function isApple() {
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    return new URL(subscription.endpoint).hostname.endsWith(".push.apple.com");
+  } catch {
+    return /^((?!Chrome|Firefox).)*Safari/.test(self.navigator.userAgent);
+  }
+}
+
 async function showNewMail({ ids = [], count = 0 }) {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   for (const w of windows) w.postMessage({ type: "new-mail" });
+  const apple = await isApple();
   // LocalMail is on screen, and the message above makes it show the new mail.
-  if (windows.some(w => w.visibilityState === "visible")) return;
+  if (!apple && windows.some(w => w.visibilityState === "visible")) return;
 
   // Mail in a notification that is still showing is added to this one.
   const [shown] = await self.registration.getNotifications({ tag: TAG });
   const earlierIds = (shown?.data?.ids ?? []).filter(id => !ids.includes(id));
-  const details = await lookUp([...ids, ...earlierIds].slice(0, 50));
+  const details = await lookUp([...ids, ...earlierIds].slice(0, 50), apple ? APPLE_LOOKUP_TIMEOUT_MS : LOOKUP_TIMEOUT_MS);
 
   // Drop earlier mail that has been read since, for example on the computer.
   const isKept = id => ids.includes(id) || !details || details.some(d => d.id === id && d.isWaiting);
