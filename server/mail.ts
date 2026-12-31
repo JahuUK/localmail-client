@@ -521,7 +521,7 @@ export async function sendSmtpEmail(
   body: string,
   cc?: string,
   bcc?: string,
-  options?: { inReplyTo?: string; references?: string; attachments?: { filename: string; contentType: string; content: Buffer }[] }
+  options?: { messageId?: string; inReplyTo?: string; references?: string; attachments?: { filename: string; contentType: string; content: Buffer }[] }
 ): Promise<void> {
   if (!account.smtpHost || !account.smtpPort) {
     throw new Error("SMTP not configured for this account");
@@ -552,6 +552,7 @@ export async function sendSmtpEmail(
     cc: cc || undefined,
     bcc: bcc || undefined,
     subject,
+    messageId: options?.messageId,
     headers,
     ...(isHtml ? { html: body, text: body.replace(/<[^>]+>/g, "") } : { text: body }),
     ...(mailAttachments.length > 0 ? { attachments: mailAttachments } : {}),

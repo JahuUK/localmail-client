@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createECDH, randomBytes, randomUUID } from "crypto";
 import { readFileSync, statSync } from "fs";
+import https from "https";
+import { wakeSnoozed } from "../snooze";
 import { UserStorage } from "../storage";
 import { addDevice, getDevices, getPushPublicKey, pushNewMail, pushSubscriptionSchema, removeAllDevices, removeDevice, type PushSubscription } from "../push";
 
@@ -80,4 +82,37 @@ test("notification details come from the user's own mailbox, without the message
     { id: email.id, from: "Alice", subject: "Lunch?", account: "dummy@example.test", isWaiting: true },
   ]);
   assert.deepEqual(new UserStorage(randomUUID()).getNotificationDetails([email.id]), []);
+});
+
+test("mail back from snooze is announced, unless a reply that is announced itself brought it back", async t => {
+  const storage = new UserStorage(randomUUID());
+  const user = storage.getUserId();
+  const phone = device();
+  addDevice(user, phone);
+  // Stands in for the push service, and records that it was asked
+  const asked: string[] = [];
+  t.mock.method(https, "request", (options: any) => {
+    asked.push(options.hostname);
+    throw new Error("offline");
+  });
+  const base = {
+    sender: { name: "Alice", email: "alice@example.test" }, to: [], snippet: "", body: "", isUnread: false,
+    isStarred: false, folder: "inbox", date: new Date().toISOString(),
+  };
+  const [due, answered] = [
+    await storage.createEmail({ ...base, subject: "Lunch", messageId: "<a@x>" }),
+    await storage.createEmail({ ...base, subject: "Dinner", messageId: "<b@x>" }),
+  ];
+  await storage.snoozeEmails([due.id], new Date(Date.now() + 1000));
+  await storage.snoozeEmails([answered.id], new Date(Date.now() + 9e6));
+
+  const reply = await storage.createEmail({ ...base, subject: "Re: Dinner", inReplyTo: "<b@x>" });
+  await wakeSnoozed(storage, [reply.id]);
+  assert.equal((await storage.getEmail(answered.id))!.folder, "inbox");
+  assert.equal(asked.length, 0);
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 5000 });
+  await wakeSnoozed(storage);
+  assert.equal((await storage.getEmail(due.id))!.folder, "inbox");
+  assert.deepEqual(asked, ["fcm.googleapis.com"]);
 });

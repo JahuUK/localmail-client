@@ -14,6 +14,7 @@ import { useBackToClose } from "@/hooks/use-back-to-close";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { adoptSignature, applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
 import { formatFileSize } from "@/components/mail/attachments";
+import { FollowUpPicker, useFollowUpChoice } from "@/components/mail/follow-ups";
 import { ChipInput } from "@/components/mail/chip-input";
 import { type ComposeDefaults, type ComposeAttachment, SIGNATURE_KEPT_TOAST } from "@/lib/mail";
 
@@ -52,6 +53,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
   const [isDragOver, setIsDragOver] = useState(false);
   const [scheduledFor, setScheduledFor] = useState<string>("");
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const followUp = useFollowUpChoice(!!inReplyTo, defaults?.followUpDays);
   const [quotedContent, setQuotedContent] = useState("");
   const [showQuotedText, setShowQuotedText] = useState(false);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
@@ -264,6 +266,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
     setInReplyTo(undefined); setReferences(undefined);
     setContactSuggestions([]); setActiveContactField(null); setContactQuery("");
     setScheduledFor(""); setShowScheduleMenu(false);
+    followUp.reset();
     if (editorRef.current) editorRef.current.innerHTML = "";
   };
 
@@ -476,6 +479,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
         inReplyTo,
         references,
         scheduledFor: sendAt?.toISOString(),
+        followUpDays: followUp.days,
         attachments: attachments.length > 0 ? attachments : undefined,
       });
       if (sendAt) {
@@ -781,6 +785,8 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, sendC
               </div>
             )}
           </div>
+
+          <FollowUpPicker days={followUp.days} onChange={followUp.setDays} />
 
           <div className="hidden md:block h-5 w-px bg-[#dadce0] mx-1" />
 
