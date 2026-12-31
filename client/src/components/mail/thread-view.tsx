@@ -10,6 +10,7 @@ import type { Email, EmailLabel, GeneralSettings, MailAccount } from "@shared/sc
 import { Button } from "@/components/ui/button";
 import { wrapForwarded } from "@/lib/signature";
 import { AttachmentPreview } from "@/components/mail/attachments";
+import { RepliedIcon } from "@/components/mail/replied";
 import { LinkConfirmDialog } from "@/components/mail/link-confirm-dialog";
 import { getAvatarColor, formatEmailDate, type ComposeDefaults } from "@/lib/mail";
 
@@ -122,6 +123,7 @@ function ThreadEmailCard({
             <span className={`text-sm truncate flex-shrink-0 max-w-[60%] md:max-w-none ${email.isUnread ? "font-bold text-[#202124] dark:text-[#e8eaed]" : "text-[#3c4043] dark:text-[#bdc1c6]"}`}>
               {email.sender.name || email.sender.email}
             </span>
+            <RepliedIcon repliedAt={email.repliedAt} clockFormat={clockFormat} />
             {!expanded && (
               <span className="text-xs text-[#5f6368] truncate">{email.snippet}</span>
             )}
