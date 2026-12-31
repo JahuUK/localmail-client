@@ -108,7 +108,7 @@ function startSession(req: Request, userId: string, rememberMe: boolean): Promis
   });
 }
 
-function requireAuth(req: Request, res: Response, next: NextFunction): void {
+function requireAuth<P>(req: Request<P>, res: Response, next: NextFunction): void {
   if (!req.session?.userId) {
     res.status(401).json({ message: "Not authenticated" });
     return;
@@ -125,7 +125,7 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
   });
 }
 
-function getUserStorage(req: Request): UserStorage {
+function getUserStorage<P>(req: Request<P>): UserStorage {
   return (req as any).userStorage as UserStorage;
 }
 
@@ -658,7 +658,7 @@ export async function registerRoutes(
     res.json({ id: user.id, username: user.username, displayName: user.displayName, isAdmin: true });
   });
 
-  function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  function requireAdmin<P>(req: Request<P>, res: Response, next: NextFunction): void {
     if (!req.session?.userId) {
       res.status(401).json({ message: "Not authenticated" });
       return;

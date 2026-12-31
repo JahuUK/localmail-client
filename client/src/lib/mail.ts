@@ -1,0 +1,56 @@
+import {
+  Inbox as InboxIcon, Send, FileText, Trash2, Archive, Star, Clock, Mail, AlertCircle,
+} from "lucide-react";
+import { format, isToday, isThisYear } from "date-fns";
+
+/** inDraft: already stored with the saved draft, as when a scheduled message was cancelled */
+export type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; inDraft?: boolean };
+
+export type ComposeDefaults = {
+  to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
+  inReplyTo?: string; references?: string; accountEmail?: string;
+  accountId?: string;
+  draftId?: string;
+  attachments?: ComposeAttachment[];
+  // The body has been in an editor before, so its signature is already in place (or was deleted)
+  hasSignature?: boolean;
+};
+
+export const FOLDERS = [
+  { id: "inbox", label: "Inbox", icon: InboxIcon },
+  { id: "starred", label: "Starred", icon: Star },
+  { id: "snoozed", label: "Snoozed", icon: Clock },
+  { id: "sent", label: "Sent", icon: Send },
+  { id: "trash", label: "Trash", icon: Trash2 },
+  { id: "drafts", label: "Drafts", icon: FileText },
+  { id: "scheduled", label: "Scheduled", icon: Clock },
+  { id: "all", label: "All Mail", icon: Mail },
+  { id: "archive", label: "Archive", icon: Archive },
+  { id: "spam", label: "Spam", icon: AlertCircle },
+];
+
+export function normalizeSubject(subject: string): string {
+  return (subject || "").replace(/^(Re|Fwd?|RE|FW?)(\[\d+\])?:\s*/gi, "").trim().toLowerCase();
+}
+
+const AVATAR_COLORS = ["#1a73e8", "#34a853", "#ea4335", "#fbbc04", "#0f9d58", "#ab47bc", "#00acc1", "#e64a19", "#7cb342", "#039be5"];
+
+export function getAvatarColor(emailAddr: string): string {
+  let hash = 0;
+  for (let i = 0; i < emailAddr.length; i++) {
+    hash = (hash * 31 + emailAddr.charCodeAt(i)) & 0x7fffffff;
+  }
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+}
+
+export function formatEmailDate(dateStr: string, clockFormat: "12h" | "24h" = "12h") {
+  const d = new Date(dateStr);
+  if (isToday(d)) return format(d, clockFormat === "24h" ? "HH:mm" : "h:mm a");
+  if (isThisYear(d)) return format(d, "MMM d");
+  return format(d, "MMM d, yyyy");
+}
+
+export const SIGNATURE_KEPT_TOAST = {
+  title: "Signature not changed",
+  description: "You edited the signature in this message, so it was left as it is.",
+};

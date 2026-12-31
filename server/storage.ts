@@ -261,6 +261,11 @@ export class UserStorage {
       confirmExternalLinks: true,
       trustedDomains: [],
       warnDangerousAttachments: true,
+      replyStyle: "popout",
+      clockFormat: "12h",
+      vacationReplyEnabled: false,
+      vacationSubject: "",
+      vacationBody: "",
     };
 
     const emailsDir = userEmailsDir(userId);
@@ -1044,7 +1049,7 @@ export class UserStorage {
     return result;
   }
 
-  applyRulesToEmail(email: Email): Email {
+  applyRulesToEmail<T extends InsertEmail>(email: T): T {
     const rules = Array.from(this.emailRules.values()).filter(r => r.enabled);
     for (const rule of rules) {
       const matches = rule.conditionLogic === "all"
@@ -1068,7 +1073,7 @@ export class UserStorage {
     return email;
   }
 
-  private matchCondition(email: Email, condition: { field: string; match: string; value: string }): boolean {
+  private matchCondition(email: InsertEmail, condition: { field: string; match: string; value: string }): boolean {
     let fieldValue = "";
     if (condition.field === "from") {
       fieldValue = `${email.sender.name} ${email.sender.email}`.toLowerCase();
