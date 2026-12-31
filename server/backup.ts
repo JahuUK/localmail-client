@@ -1,7 +1,7 @@
 import { type BackupConfig } from "@shared/schema";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from "fs";
 import { pipeline } from "stream/promises";
-import { join, basename } from "path";
+import { basename, join, resolve, sep } from "path";
 import archiver from "archiver";
 import AdmZip from "adm-zip";
 import { randomUUID } from "crypto";
@@ -324,10 +324,15 @@ async function checkExtractedBackup(userId: string, extractedDir: string): Promi
 }
 
 export async function restoreBackup(userId: string, zipPath: string): Promise<{ success: boolean; message: string }> {
+  // The file is deleted afterwards, so only accept one from the temporary folder.
+  const zipFile = resolve(zipPath);
+  if (!zipFile.startsWith(resolve(TEMP_DIR) + sep)) {
+    return { success: false, message: "Invalid backup path" };
+  }
   const extractedDir = join(TEMP_DIR, `restore-${randomUUID()}`);
   try {
     mkdirSync(extractedDir, { recursive: true });
-    new AdmZip(zipPath).extractAllTo(extractedDir, true);
+    new AdmZip(zipFile).extractAllTo(extractedDir, true);
     const backup = await checkExtractedBackup(userId, extractedDir);
 
     const userDir = join(DATA_DIR, "users", userId);
@@ -361,7 +366,7 @@ export async function restoreBackup(userId: string, zipPath: string): Promise<{ 
     return { success: false, message: err.message || "Restore failed" };
   } finally {
     rmSync(extractedDir, { recursive: true, force: true });
-    rmSync(zipPath, { force: true });
+    rmSync(zipFile, { force: true });
   }
 }
 

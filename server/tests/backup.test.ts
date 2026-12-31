@@ -1,7 +1,7 @@
 import "./tempData";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "fs";
 import { randomUUID, randomBytes } from "crypto";
 import AdmZip from "adm-zip";
 import type { BackupConfig } from "@shared/schema";
@@ -64,29 +64,30 @@ test("restores that would lose mail are refused and change nothing", async () =>
   await addEmail(storage, "keep");
   storage.flush();
 
+  mkdirSync("data/.tmp", { recursive: true });
   const settings = readFileSync(`data/users/${id}/storage.json`);
   const wrongKey = new AdmZip();
   wrongKey.addFile(`users/${id}/storage.json`, settings);
   wrongKey.addFile(`users/${id}/emails/${randomUUID()}.json`,
     Buffer.from(`${randomBytes(16).toString("hex")}:${randomBytes(64).toString("hex")}`));
-  wrongKey.writeZip("wrong-key.zip");
+  wrongKey.writeZip("data/.tmp/wrong-key.zip");
 
   const noSettings = new AdmZip();
   noSettings.addFile(`users/${id}/emails/x.json`, Buffer.from("{}"));
-  noSettings.writeZip("no-settings.zip");
+  noSettings.writeZip("data/.tmp/no-settings.zip");
 
   const unrelated = new AdmZip();
   unrelated.addFile("hello.txt", Buffer.from("hi"));
-  unrelated.writeZip("unrelated.zip");
-  writeFileSync("broken.zip", "not a zip");
+  unrelated.writeZip("data/.tmp/unrelated.zip");
+  writeFileSync("data/.tmp/broken.zip", "not a zip");
 
   const other = await newUser();
   await addEmail(other.storage, "private");
   other.storage.flush();
 
   for (const [file, message] of [
-    ["wrong-key.zip", /different encryption key/], ["no-settings.zip", /missing or damaged/],
-    ["unrelated.zip", /not a LocalMail backup/], ["broken.zip", /./],
+    ["data/.tmp/wrong-key.zip", /different encryption key/], ["data/.tmp/no-settings.zip", /missing or damaged/],
+    ["data/.tmp/unrelated.zip", /not a LocalMail backup/], ["data/.tmp/broken.zip", /./],
     [await createBackupArchive(other.id), /another user/],
   ] as const) {
     const result = await restoreBackup(id, file);
@@ -95,6 +96,10 @@ test("restores that would lose mail are refused and change nothing", async () =>
     assert.deepEqual(await subjects(id), ["keep"]);
   }
   await addEmail(storage, "still writable");
+
+  writeFileSync("outside.zip", "x");
+  assert.match((await restoreBackup(id, "outside.zip")).message, /Invalid backup path/);
+  assert.ok(existsSync("outside.zip"), "a file outside the temporary folder is never deleted");
 });
 
 test("a damaged settings file is kept, and the mail stays visible", async () => {
