@@ -12,4 +12,9 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./
 EXPOSE 5000
 VOLUME /app/data
-CMD ["npm", "start"]
+ENV NODE_ENV=production
+# Shown in the logs. Last, so that a new version reuses every layer above.
+ARG LOCALMAIL_BUILD=""
+ENV LOCALMAIL_BUILD=$LOCALMAIL_BUILD
+# Without npm in between, so that LocalMail hears when it has to stop
+CMD ["node", "dist/index.cjs"]

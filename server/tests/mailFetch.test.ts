@@ -41,7 +41,7 @@ test("POP3: an empty mailbox is not an error", async t => {
   const server = await startPop3([]);
   t.after(server.close);
   assert.deepEqual(await fetchPop3Emails(account("pop3", server.port), undefined, QUICK),
-    { messages: [], interrupted: undefined });
+    { messages: [], interrupted: undefined, onServer: 0, warnings: [] });
 });
 
 for (const stage of ["CONNECT", "USER", "PASS", "UIDL", "RETR"]) {
@@ -146,10 +146,57 @@ test("POP3: the connection test still counts messages", async t => {
   assert.deepEqual(result, { success: true, message: "POP3 connection successful. 2 message(s) on server." });
 });
 
+test("POP3: a message that can't be read is reported and tried again, then given up on", async t => {
+  const server = await startPop3([message(1), message(2)]);
+  t.after(server.close);
+  const acct = account("pop3", server.port);
+  const original = Worker.prototype.postMessage;
+  t.after(() => { Worker.prototype.postMessage = original; });
+  Worker.prototype.postMessage = function () { this.terminate(); };
+  const levels = async () => (await fetchPop3Emails(acct, undefined, QUICK)).warnings.map(w => w.level);
+  assert.deepEqual(await levels(), ["warn"]);
+  assert.deepEqual(await levels(), []);
+  assert.deepEqual(await levels(), ["error"]);
+  assert.deepEqual(server.retrieved, [1, 2, 1, 2, 1, 2]);
+  assert.deepEqual(await levels(), []);
+  assert.equal(server.retrieved.length, 6, "it is left alone from now on");
+});
+
+test("POP3: an unreadable message arrives once it can be read", async t => {
+  const server = await startPop3([message(1)]);
+  t.after(server.close);
+  const acct = account("pop3", server.port);
+  const original = Worker.prototype.postMessage;
+  t.after(() => { Worker.prototype.postMessage = original; });
+  Worker.prototype.postMessage = function () { this.terminate(); };
+  assert.deepEqual(subjects(await fetchPop3Emails(acct, undefined, QUICK)), []);
+  Worker.prototype.postMessage = original;
+  assert.deepEqual(subjects(await fetchPop3Emails(acct, undefined, QUICK)), ["Message 1"]);
+});
+
+test("POP3: a message the server refuses is reported once, and the rest arrive", async t => {
+  const server = await startPop3([message(1), message(2)]);
+  t.after(server.close);
+  server.onCommand = (line, socket) => line === "RETR 1" && socket.write("-ERR not today\r\n");
+  const acct = account("pop3", server.port);
+  const first = await fetchPop3Emails(acct, undefined, QUICK);
+  assert.deepEqual(subjects(first), ["Message 2"]);
+  assert.match(first.warnings[0].text, /1 email\(s\) could not be downloaded.*not today/);
+  assert.deepEqual((await fetchPop3Emails(acct, undefined, QUICK)).warnings, []);
+});
+
+test("POP3: more new mail than a check looks at is reported, but not for a new account", async t => {
+  const server = await startPop3(Array.from({ length: 51 }, (_, i) => message(i + 1)));
+  t.after(server.close);
+  const checked = { ...account("pop3", server.port), lastFetched: new Date().toISOString() };
+  assert.match((await fetchPop3Emails(checked, undefined, QUICK)).warnings[0].text, /older new ones may be missing/);
+  assert.deepEqual((await fetchPop3Emails(account("pop3", server.port), undefined, QUICK)).warnings, []);
+});
+
 test("IMAP: downloads messages", async t => {
   const server = await startImap();
   t.after(server.close);
-  const messages = await fetchImapEmails(account("imap", server.port));
+  const { messages } = await fetchImapEmails(account("imap", server.port));
   assert.deepEqual(subjects({ messages }), ["Message 1"]);
 });
 

@@ -6,6 +6,12 @@ import { serveStatic } from "./static";
 import { REMEMBER_ME_MS, getSessionSecret, sessionStore } from "./sessionStore";
 import { csrfProtection } from "./csrfProtection";
 import { createServer } from "http";
+import { startLogFiles } from "./logger.js";
+import { recordLifecycle } from "./lifecycle";
+import { decryptString, encryptString, globalStorage } from "./storage";
+
+startLogFiles({ encrypt: encryptString, decrypt: decryptString });
+recordLifecycle(() => globalStorage.getAllActiveStorages().forEach(storage => storage.flush()));
 
 const app = express();
 const httpServer = createServer(app);
@@ -24,6 +30,8 @@ declare module "http" {
 declare module "express-session" {
   interface SessionData {
     userId?: string;
+    /** What was signed in, such as "Chrome on Android". */
+    device?: string;
   }
 }
 

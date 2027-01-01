@@ -4,7 +4,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useConnection } from "@/lib/connection";
 import { isInstalledApp, isIos } from "@/lib/ios";
 import { Search, X, AlertCircle, ExternalLink, Loader2, Code } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ClearLogsButton, ConnectionHistory, LOG_PERIODS, ReportButton } from "@/components/settings/log-tools";
 
 type LogEntry = { timestamp: string; level: "info" | "warn" | "error" | "success"; source: string; message: string };
 
@@ -15,7 +15,10 @@ export function LogsPanel() {
   const [logLevelFilter, setLogLevelFilter] = useState<string>("all");
   const [logSourceFilter, setLogSourceFilter] = useState<string>("all");
 
+  const [period, setPeriod] = useState("");
+
   const queryParams = new URLSearchParams();
+  if (period) queryParams.set("days", period);
   if (logLevelFilter !== "all") queryParams.set("level", logLevelFilter);
   if (logSourceFilter !== "all") queryParams.set("source", logSourceFilter);
   if (logSearch) queryParams.set("search", logSearch);
@@ -24,13 +27,13 @@ export function LogsPanel() {
   const { data: logs = [], isLoading, isError, refetch } = useQuery<LogEntry[]>({
     queryKey: ["logs", queryString],
     queryFn: () => apiRequest("GET", `/api/logs${queryString ? `?${queryString}` : ""}`).then(r => r.json()),
-    refetchInterval: 5000,
+    refetchInterval: period ? false : 5000,
   });
 
   const { data: allLogs = [] } = useQuery<LogEntry[]>({
-    queryKey: ["logs", ""],
-    queryFn: () => apiRequest("GET", "/api/logs").then(r => r.json()),
-    refetchInterval: 10000,
+    queryKey: ["logs", period && `days=${period}`],
+    queryFn: () => apiRequest("GET", `/api/logs${period && `?days=${period}`}`).then(r => r.json()),
+    refetchInterval: period ? false : 10000,
   });
 
   const sources = useMemo(() => {
@@ -82,15 +85,12 @@ export function LogsPanel() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => clearMutation.mutate()}
+          <ReportButton className="flex items-center gap-1.5 h-8 px-3 rounded-md border border-[#dadce0] text-xs font-medium text-[#3c4043] hover:bg-[#f1f3f4] disabled:opacity-50" />
+          <ClearLogsButton
+            onClear={() => clearMutation.mutate()}
             disabled={allLogs.length === 0}
-            data-testid="button-clear-logs"
-          >
-            Clear
-          </Button>
+            className="flex items-center gap-1.5 h-8 px-3 rounded-md border border-[#dadce0] text-xs font-medium text-[#3c4043] hover:bg-[#f1f3f4] disabled:opacity-50"
+          />
         </div>
       </div>
 
@@ -111,6 +111,14 @@ export function LogsPanel() {
             </button>
           )}
         </div>
+        <select
+          value={period}
+          onChange={(e) => setPeriod(e.target.value)}
+          className="text-xs border border-[#dadce0] rounded-lg px-2 py-1.5 bg-white focus:outline-none focus:border-[#0b57d0]"
+          data-testid="select-log-period"
+        >
+          {LOG_PERIODS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
         <select
           value={logLevelFilter}
           onChange={(e) => setLogLevelFilter(e.target.value)}
@@ -136,6 +144,8 @@ export function LogsPanel() {
           ))}
         </select>
       </div>
+
+      <div className="mb-3 empty:hidden"><ConnectionHistory isOpen={connection === "unreachable"} /></div>
 
       <div className="flex-1 bg-[#1e1e1e] rounded-lg font-mono text-xs overflow-auto min-h-[300px] max-h-[calc(85vh-240px)]">
         {isLoading ? (

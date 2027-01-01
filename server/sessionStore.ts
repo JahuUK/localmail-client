@@ -2,6 +2,7 @@ import session, { type SessionData } from "express-session";
 import { randomBytes } from "crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
+import { addLog } from "./logger.js";
 
 const DATA_DIR = "data";
 const SECRET_FILE = join(DATA_DIR, ".session-secret");
@@ -47,6 +48,8 @@ export function getSessionSecret(): string {
   return secret;
 }
 
+const MAX_ENDED = 1000;
+
 interface StoredSession {
   data: SessionData;
   expiresAt: number;
@@ -55,6 +58,8 @@ interface StoredSession {
 /** Keeps sessions in memory and mirrors them to a file in the data volume. */
 export class FileSessionStore extends session.Store {
   private sessions = new Map<string, StoredSession>();
+  /** Why recent sign-ins ended, so that the next one from the same browser can say so. */
+  private ended = new Map<string, string>();
 
   constructor(private filePath: string = SESSIONS_FILE) {
     super();
@@ -64,7 +69,7 @@ export class FileSessionStore extends session.Store {
   get(sid: string, callback: (err: any, session?: SessionData | null) => void): void {
     const entry = this.sessions.get(sid);
     if (entry && entry.expiresAt <= Date.now()) {
-      this.sessions.delete(sid);
+      this.expire(sid, entry);
       this.save();
       setImmediate(callback, null, null);
       return;
@@ -93,20 +98,44 @@ export class FileSessionStore extends session.Store {
   }
 
   destroy(sid: string, callback?: (err?: any) => void): void {
-    if (this.sessions.delete(sid)) this.save();
+    if (this.sessions.delete(sid)) {
+      this.end(sid, "it was signed out");
+      this.save();
+    }
     if (callback) setImmediate(callback);
   }
 
   /** Signs a user out everywhere, except for the session given in keepSid. */
   destroyForUser(userId: string, keepSid?: string): void {
-    let changed = false;
+    let count = 0;
     this.sessions.forEach((entry, sid) => {
       if (entry.data.userId === userId && sid !== keepSid) {
         this.sessions.delete(sid);
-        changed = true;
+        this.end(sid, "the password was reset");
+        count++;
       }
     });
-    if (changed) this.save();
+    if (count > 0) {
+      this.save();
+      addLog(userId, "warn", "Auth", `Signed out on ${count} device(s), because an admin reset the password`);
+    }
+  }
+
+  /** Why this sign-in no longer works, if the server remembers. */
+  whyEnded(sid: string): string | undefined {
+    return this.ended.get(sid);
+  }
+
+  private end(sid: string, reason: string): void {
+    this.ended.set(sid, reason);
+    if (this.ended.size > MAX_ENDED) this.ended.delete(this.ended.keys().next().value!);
+  }
+
+  private expire(sid: string, { data }: StoredSession): void {
+    this.sessions.delete(sid);
+    const unused = data.cookie.originalMaxAge == null ? "24 hours (Remember me was off)" : "30 days";
+    this.end(sid, `it had not been used for ${unused}`);
+    if (data.userId) addLog(data.userId, "info", "Auth", `The sign-in on ${data.device ?? "a device"} ended: not used for ${unused}`);
   }
 
   private toEntry(data: SessionData): StoredSession {
@@ -121,7 +150,9 @@ export class FileSessionStore extends session.Store {
       const saved = JSON.parse(readFileSync(this.filePath, "utf-8")) as Record<string, StoredSession>;
       const now = Date.now();
       for (const [sid, entry] of Object.entries(saved)) {
-        if (entry?.data?.cookie && entry.expiresAt > now) this.sessions.set(sid, entry);
+        if (!entry?.data?.cookie) continue;
+        if (entry.expiresAt > now) this.sessions.set(sid, entry);
+        else this.expire(sid, entry);
       }
     } catch (err) {
       console.warn("[LocalMail] Could not read data/sessions.json; everyone will need to sign in again.", err);
@@ -131,7 +162,7 @@ export class FileSessionStore extends session.Store {
   private save(): void {
     const now = Date.now();
     this.sessions.forEach((entry, sid) => {
-      if (entry.expiresAt <= now) this.sessions.delete(sid);
+      if (entry.expiresAt <= now) this.expire(sid, entry);
     });
     try {
       writePrivateFile(this.filePath, JSON.stringify(Object.fromEntries(this.sessions)));

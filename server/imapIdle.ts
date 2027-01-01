@@ -1,4 +1,5 @@
 import type { MailAccount } from "@shared/schema";
+import { describeFailure } from "./collection";
 import { addLog } from "./logger.js";
 
 export type IdleNewMailCallback = (accountId: string, userId: string) => void;
@@ -94,7 +95,7 @@ export function startImapIdleSession(
       } catch (err: any) {
         if (!stopped) {
           addLog(userId, "warn", "IMAP IDLE",
-            `Connection lost for ${account.username}: ${err.message} — reconnecting in 60s`);
+            `Connection lost for ${account.username}: ${describeFailure(err).reason.replace(/"/g, "")} — reconnecting in 60s`);
           await new Promise(r => setTimeout(r, 60_000));
         }
       }

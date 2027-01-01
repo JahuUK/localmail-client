@@ -37,6 +37,7 @@ async function buildAll() {
     outfile: "dist/index.cjs",
     define: {
       "process.env.NODE_ENV": '"production"',
+      "process.env.LOCALMAIL_RELEASE": JSON.stringify(pkg.version),
     },
     minify: true,
     external: externals,
