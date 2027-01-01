@@ -17,7 +17,7 @@ LocalMail runs as one Docker container. It collects mail from your existing acco
 - **Staying on top of it:** snooze, reminders when nobody replies, rules that sort mail as it arrives, and a warning when an account stops collecting
 - **Privacy:** tracking pixels are blocked, and pictures are saved when mail arrives, so opening an email doesn't tell the sender
 - **On your phone:** a mobile layout with swipe actions, installable on Android and iPhone with new-mail notifications ([setup](deploy/phone.md), needs HTTPS)
-- **Looking after it:** backups to a file, Amazon S3, Azure or Google Cloud, activity logs, and an admin page for managing users
+- **Looking after it:** backups to a file, Amazon S3, Azure or Google Cloud that your password can open on a new server, 30 days of activity logs, and an admin page for managing users
 
 ![A conversation with an attachment](readmescreenshots/image2.png)
 
