@@ -10,8 +10,12 @@ import { enableRecovery, getRecoveryState, isLongEnough, renewRecovery, MIN_RECO
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
 import { deliverEmail, findSendingAccount, getUndoable, isBeingSent, sendAfterUndoWindow, startOutbox, undoableSendTime, undoSend, whyAccountCannotSend } from "./outbox.js";
 import { startSnoozeTimer, wakeSnoozed } from "./snooze.js";
-import { findCollectionProblem, nextFailure } from "./collection.js";
-import { addLog, userLogs, type LogEntry } from "./logger.js";
+import { describeFailure, findCollectionProblem, nextFailure } from "./collection.js";
+import { ADMIN_LOG, KEEP_DAYS, SERVER_LOG, addLog, clearLogs, recentLogs, savedLogs } from "./logger.js";
+import { buildReport } from "./logReport";
+import { z } from "zod";
+import { describeClient, describeDevice } from "./clientInfo";
+import { VERSION } from "./lifecycle";
 import { addDevice, getDevices, getPushPublicKey, pushNewMail, pushSubscriptionSchema, pushTo, removeAllDevices, removeDevice } from "./push.js";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
@@ -27,6 +31,16 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: "Too many login attempts. Please try again in 15 minutes." },
+  handler: async (req, res, _next, options) => {
+    const { used, limit } = (req as any).rateLimit;
+    if (used === limit + 1) { // once for each lockout
+      const text = `Sign-ins blocked for up to 15 minutes after ${limit} attempts from ${describeClient(req)}`;
+      const user = typeof req.body?.username === "string" ? await globalStorage.getUserByUsername(req.body.username) : undefined;
+      if (user) addLog(user.id, "warn", "Auth", text);
+      if (!user?.isAdmin) addLog(ADMIN_LOG, "warn", "Auth", text + (user ? `, last for user "${user.username}"` : ""));
+    }
+    res.status(options.statusCode).json(options.message);
+  },
 });
 
 // User-ID-based limiter for expensive authenticated backup operations — 5 per hour
@@ -111,8 +125,8 @@ async function maybeSendVacationReply(
       { inReplyTo: incomingEmail.messageId, references: incomingEmail.messageId }
     );
     addLog(userId, "info", "Vacation reply", `Auto-replied to ${senderEmail} re: "${incomingEmail.subject}"`);
-  } catch {
-    // best-effort
+  } catch (err: any) {
+    addLog(userId, "warn", "Vacation reply", `Could not send an automatic reply: ${err.message}`);
   }
 }
 
@@ -122,6 +136,7 @@ function startSession(req: Request, userId: string, rememberMe: boolean): Promis
     req.session.regenerate((err) => {
       if (err) return reject(err);
       req.session.userId = userId;
+      req.session.device = describeDevice(req.headers["user-agent"]);
       if (!rememberMe) req.session.cookie.maxAge = null as any;
       resolve();
     });
@@ -155,16 +170,24 @@ const autoFetchTimers: Map<string, ReturnType<typeof setInterval>> = new Map();
 const scheduledSince = new Map<string, number>();
 const processStart = Date.now();
 
-function getClientIp(req: Request): string {
-  const fwd = req.headers["x-forwarded-for"];
-  if (fwd) return (Array.isArray(fwd) ? fwd[0] : fwd).split(",")[0].trim();
-  return req.socket?.remoteAddress || "unknown";
+/** What the server knows about the earlier sign-in of this browser, to explain why it is needed again. */
+function describeEarlierSignIn(req: Request): string {
+  if (req.session.userId) return "this browser was still signed in";
+  const cookie = /(?:^|;\s*)localmail\.sid=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+  if (!cookie) return "no earlier sign-in on this browser at this address, or it was forgotten when the browser closed";
+  let sid = "";
+  try { sid = decodeURIComponent(cookie).replace(/^s:/, "").split(".")[0]; } catch {}
+  const why = sessionStore.whyEnded(sid);
+  return why ? `its last sign-in ended because ${why}` : "the server no longer knows its last sign-in";
 }
 
-export { addLog, userLogs };
+export { addLog };
 
 // Accounts being fetched right now, by `${userId}:${accountId}`, with the start time.
 const runningFetches = new Map<string, number>();
+
+/** The same words as the warning in the app. Without quotes, which the troubleshooting report blanks out. */
+const reasonFor = (err: unknown) => describeFailure(err).reason.replace(/"/g, "");
 
 /** Checks one account and records whether it worked. Scheduled, IMAP IDLE and manual checks all use this. */
 async function fetchAndImport(
@@ -175,7 +198,12 @@ async function fetchAndImport(
 ) {
   try {
     const result = await downloadAndFile(userId, storage, account, source);
+    const failure = (await storage.getAccount(account.id))?.failure;
     await storage.updateAccount(account.id, { lastFetched: new Date().toISOString(), failure: undefined });
+    if (failure) {
+      const minutes = Math.round((Date.now() - new Date(failure.since).getTime()) / 60_000);
+      addLog(userId, "success", source, `${account.email} is collecting mail again, after ${minutes} min of trouble`);
+    }
     return result;
   } catch (err) {
     const current = await storage.getAccount(account.id);
@@ -195,9 +223,10 @@ async function downloadAndFile(
   addLog(userId, "info", source, `Fetching emails for ${account.email} via ${proto}...`);
   const startTime = Date.now();
   const knownIds = storage.getKnownMessageIds();
-  const { messages: results, interrupted } = await fetchEmails(account, knownIds);
+  const { messages: results, interrupted, onServer, warnings } = await fetchEmails(account, knownIds);
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-  addLog(userId, "info", source, `${proto} server returned ${results.length} message(s) for ${account.email} in ${elapsed}s`);
+  addLog(userId, "info", source, `${proto} server returned ${results.length} new message(s) for ${account.email} in ${elapsed}s (${onServer} on the server)`);
+  for (const { level, text } of warnings) addLog(userId, level, source, `${account.email}: ${text}`);
   if (interrupted) {
     addLog(userId, "warn", source, `Connection failed part-way for ${account.email}: ${interrupted}. The remaining messages will be retried on the next check.`);
   }
@@ -291,25 +320,31 @@ async function runFetchCycle(
       addLog(userId, "info", logPrefix, `No new emails for ${account.email}${skipMsg}`);
     }
   } catch (err: any) {
-    addLog(userId, "error", logPrefix, `Error for ${accountName}: ${err.message}`);
-    console.error(`[${logPrefix}] Error for ${userId}:${accountId}: ${err.message}`);
+    addLog(userId, "error", logPrefix, `Error for ${accountName}: ${reasonFor(err)}`);
+    console.error(`[${logPrefix}] Error for ${userId}:${accountId}: ${reasonFor(err)}`);
   } finally {
     if (runningSince === undefined) runningFetches.delete(key);
   }
 }
 
-function startAutoFetch(userId: string, accountId: string, intervalMinutes: number) {
+const collectionProblems = (userId: string, accounts: MailAccount[]) => accounts.flatMap(account => {
+  const key = `${userId}:${account.id}`;
+  return findCollectionProblem(account, scheduledSince.get(key) ?? processStart, runningFetches.get(key)) ?? [];
+});
+
+function startAutoFetch(userId: string, { id: accountId, email, autoFetchInterval }: MailAccount) {
+  const intervalMinutes = autoFetchInterval || 30;
   const key = `${userId}:${accountId}`;
   stopAutoFetch(userId, accountId);
 
   scheduledSince.set(key, Date.now());
   const ms = intervalMinutes * 60 * 1000;
-  addLog(userId, "info", "Auto-fetch", `Timer started for account ${accountId} (every ${intervalMinutes} min)`);
+  addLog(userId, "info", "Auto-fetch", `Checking ${email} every ${intervalMinutes} min from now on`);
   const timer = setInterval(async () => {
     const storage = globalStorage.getUserStorage(userId);
     const account = await storage.getAccount(accountId).catch(() => null);
     if (!account || account.autoFetchEnabled === false) {
-      addLog(userId, "warn", "Auto-fetch", `Account ${accountId} disabled or removed — stopping timer`);
+      addLog(userId, "warn", "Auto-fetch", `Checks of ${email} stopped: the account was removed or its Auto-fetch is off`);
       stopAutoFetch(userId, accountId);
       return;
     }
@@ -408,11 +443,14 @@ function startIdle(userId: string, account: MailAccount) {
 async function startCollecting(userId: string, staggerMs = 0): Promise<number> {
   const accounts = await globalStorage.getUserStorage(userId).getAccounts();
   for (const account of accounts) {
-    if (account.autoFetchEnabled === false) continue;
+    if (account.autoFetchEnabled === false) {
+      addLog(userId, "info", "Auto-fetch", `${account.email} is not checked automatically, because its Auto-fetch is off`);
+      continue;
+    }
     scheduledSince.set(`${userId}:${account.id}`, Date.now());
     // Stagger each account's first fetch by 10 s so all timers don't
     // fire simultaneously and pile CPU work into a single spike.
-    setTimeout(() => startAutoFetch(userId, account.id, account.autoFetchInterval || 30), staggerMs);
+    setTimeout(() => startAutoFetch(userId, account), staggerMs);
     staggerMs += 10_000;
     startIdle(userId, account);
   }
@@ -445,7 +483,9 @@ async function initAutoFetchForAllUsers() {
   for (const user of users) {
     try {
       staggerMs = await startCollecting(user.id, staggerMs);
-    } catch {}
+    } catch (err: any) {
+      addLog(user.id, "error", "Auto-fetch", `Could not start the automatic checks: ${err.message}`);
+    }
   }
 }
 
@@ -520,9 +560,9 @@ async function runManualFetchJob(
       + (interrupted ? ". The connection dropped, so the rest will be retried" : "");
     job.count = imported;
   } catch (err: any) {
-    addLog(userId, "error", "Manual fetch", `${proto} fetch failed for ${account.email}: ${err.message}`);
+    addLog(userId, "error", "Manual fetch", `${proto} fetch failed for ${account.email}: ${reasonFor(err)}`);
     job.status = "error";
-    job.message = `${proto} fetch failed: ${err.message}`;
+    job.message = `${proto} fetch failed: ${reasonFor(err)}`;
   } finally {
     runningFetches.delete(key);
   }
@@ -550,6 +590,30 @@ async function prepareForDisplay(userId: string, email: Email): Promise<Email> {
 }
 
 const OLDER_PICTURES_DAYS = 90;
+
+/** What the log calls the settings of an account. It names what changed, never the values. */
+const ACCOUNT_FIELDS: Partial<Record<keyof MailAccount, string>> = {
+  name: "name", email: "address", protocol: "protocol", host: "incoming server", port: "incoming port", tls: "incoming encryption",
+  username: "username", password: "password", smtpHost: "outgoing server", smtpPort: "outgoing port", smtpTls: "outgoing encryption",
+  deleteOnFetch: "delete from server", autoFetchEnabled: "Auto-fetch", autoFetchInterval: "check interval",
+};
+
+/** More would make the page slow. */
+const MAX_LOGS_SHOWN = 5000;
+
+const outageSchema = z.object({
+  from: z.string().datetime(),
+  to: z.string().datetime(),
+  why: z.enum(["no-answer", "network-error", "proxy-error"]),
+  status: z.number().int().optional(),
+  online: z.boolean(),
+  address: z.string().regex(/^[\w.:[\]-]{1,100}$/),
+});
+const OUTAGE_REASONS = {
+  "no-answer": "nothing answered in time",
+  "network-error": "the connection failed",
+  "proxy-error": "something in front of LocalMail answered instead",
+};
 
 export async function registerRoutes(
   httpServer: Server,
@@ -586,6 +650,8 @@ export async function registerRoutes(
     }
     const user = await globalStorage.createUser({ username, password, displayName: displayName || username });
     req.session.userId = user.id;
+    req.session.device = describeDevice(req.headers["user-agent"]);
+    addLog(ADMIN_LOG, "info", "Auth", `New user "${user.username}" created from the sign-up page, from ${describeClient(req)}`);
     res.json({ id: user.id, username: user.username, displayName: user.displayName });
   });
 
@@ -606,6 +672,8 @@ export async function registerRoutes(
     }
     const user = await globalStorage.createUser({ username, password, displayName: displayName || username });
     req.session.userId = user.id;
+    req.session.device = describeDevice(req.headers["user-agent"]);
+    addLog(ADMIN_LOG, "info", "Auth", `New user "${user.username}" created from the sign-up page, from ${describeClient(req)}`);
     res.json({ id: user.id, username: user.username, displayName: user.displayName });
   });
 
@@ -635,10 +703,12 @@ export async function registerRoutes(
       return res.status(400).json({ message: "Username and password are required" });
     }
     const user = await globalStorage.getUserByUsername(username);
-    const ip = getClientIp(req);
+    const from = describeClient(req);
+    const earlier = describeEarlierSignIn(req);
     if (!user || !(await verifyPassword(password, user.password))) {
-      if (user) addLog(user.id, "warn", "Auth", `Failed login attempt for "${username}" from ${ip} (wrong password)`);
-      else console.warn(`[Auth] Failed login attempt for unknown username "${username}" from ${ip}`);
+      if (user) addLog(user.id, "warn", "Auth", `Failed login attempt for "${username}" from ${from} (wrong password)`);
+      // Without the name, as people sometimes type their password there
+      else addLog(ADMIN_LOG, "warn", "Auth", `Failed login attempt for a username that does not exist, from ${from}`);
       return res.status(401).json({ message: "Invalid username or password" });
     }
     const newHash = await rehashIfNeeded(password, user.password);
@@ -646,14 +716,14 @@ export async function registerRoutes(
       await globalStorage.updateUserPassword(user.id, newHash);
     }
     await startSession(req, user.id, req.body.rememberMe !== false);
-    addLog(user.id, "success", "Auth", `User "${user.username}" logged in successfully from ${ip}`);
+    addLog(user.id, "success", "Auth", `User "${user.username}" logged in successfully from ${from} (${earlier}${req.body.rememberMe === false ? "; Remember me is off" : ""})`);
     keepRecoveryCurrent(user.id, password);
     res.json({ id: user.id, username: user.username, displayName: user.displayName });
   });
 
   app.post("/api/auth/logout", (req, res) => {
     if (req.session.userId) {
-      addLog(req.session.userId, "info", "Auth", "User logged out");
+      addLog(req.session.userId, "info", "Auth", `User logged out from ${describeClient(req)}`);
     }
     req.session.destroy(() => {
       res.json({ message: "Logged out" });
@@ -666,13 +736,14 @@ export async function registerRoutes(
       return res.status(400).json({ message: "Username and password are required" });
     }
     const user = await globalStorage.getUserByUsername(username);
-    const ip = getClientIp(req);
+    const from = describeClient(req);
+    const earlier = describeEarlierSignIn(req);
     if (!user || !(await verifyPassword(password, user.password))) {
-      if (user) addLog(user.id, "warn", "Auth", `Failed admin login attempt for "${username}" from ${ip} (wrong password)`);
+      if (user) addLog(user.id, "warn", "Auth", `Failed admin login attempt for "${username}" from ${from} (wrong password)`);
       return res.status(401).json({ message: "Invalid username or password" });
     }
     if (!user.isAdmin) {
-      addLog(user.id, "warn", "Auth", `Non-admin user "${username}" attempted admin login from ${ip}`);
+      addLog(user.id, "warn", "Auth", `Non-admin user "${username}" attempted admin login from ${from}`);
       return res.status(403).json({ message: "This account does not have admin privileges" });
     }
     const newHash = await rehashIfNeeded(password, user.password);
@@ -680,7 +751,7 @@ export async function registerRoutes(
       await globalStorage.updateUserPassword(user.id, newHash);
     }
     await startSession(req, user.id, req.body.rememberMe !== false);
-    addLog(user.id, "success", "Auth", `Admin "${user.username}" logged in successfully from ${ip}`);
+    addLog(user.id, "success", "Auth", `Admin "${user.username}" logged in successfully from ${from} (${earlier}${req.body.rememberMe === false ? "; Remember me is off" : ""})`);
     keepRecoveryCurrent(user.id, password);
     res.json({ id: user.id, username: user.username, displayName: user.displayName, isAdmin: true });
   });
@@ -739,6 +810,7 @@ export async function registerRoutes(
     if (!success) return res.status(404).json({ message: "User not found" });
     sessionStore.destroyForUser(String(req.params.id));
     removeAllDevices(String(req.params.id));
+    clearLogs(String(req.params.id));
     addLog(req.session.userId!, "warn", "Admin", `User account "${target?.username || req.params.id}" deleted`);
     res.json({ message: "User deleted" });
   });
@@ -1424,10 +1496,18 @@ export async function registerRoutes(
     res.json(contacts);
   });
 
-  app.get("/api/logs", requireAuth, (req, res) => {
-    const userId = req.session.userId!;
-    let logs = userLogs.get(userId) || [];
+  /** The logs this user may see: their own, what the server did, and for admins also sign-ups and lockouts. */
+  async function visibleLogs(userId: string): Promise<string[]> {
+    const user = await globalStorage.getUser(userId);
+    return [userId, SERVER_LOG, ...(user?.isAdmin ? [ADMIN_LOG] : [])];
+  }
+
+  /** The latest entries, or with ?days= the saved ones of that many days. */
+  app.get("/api/logs", requireAuth, async (req, res) => {
+    const ids = await visibleLogs(req.session.userId!);
     const { level, source, search } = req.query;
+    const days = Math.min(Number(req.query.days) || 0, KEEP_DAYS);
+    let logs = days > 0 ? await savedLogs(ids, new Date(Date.now() - days * 86_400_000)) : recentLogs(ids);
     if (level && typeof level === "string") {
       const levels = level.split(",");
       logs = logs.filter(l => levels.includes(l.level));
@@ -1439,13 +1519,55 @@ export async function registerRoutes(
       const q = search.toLowerCase();
       logs = logs.filter(l => l.message.toLowerCase().includes(q) || l.source.toLowerCase().includes(q));
     }
-    res.json(logs);
+    res.json(logs.slice(-MAX_LOGS_SHOWN));
   });
 
-  app.delete("/api/logs", requireAuth, (req, res) => {
+  app.delete("/api/logs", requireAuth, async (req, res) => {
     const userId = req.session.userId!;
-    userLogs.set(userId, []);
+    clearLogs(userId);
+    addLog(userId, "info", "Logs", "The activity log was cleared");
     res.json({ message: "Logs cleared" });
+  });
+
+  /** A browser reports the times it could not reach LocalMail, once it can again. */
+  app.post("/api/logs/outages", requireAuth, (req, res) => {
+    const parsed = z.array(outageSchema).max(100).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Invalid list of outages" });
+    const device = describeDevice(req.headers["user-agent"]);
+    for (const { from, to, why, status, online, address } of parsed.data) {
+      const [start, end] = [new Date(from), new Date(to)];
+      const seconds = Math.round((end.getTime() - start.getTime()) / 1000);
+      if (seconds < 0 || end.getTime() > Date.now() + 60_000 || start.getTime() < Date.now() - KEEP_DAYS * 86_400_000) continue;
+      const lasted = seconds < 120 ? `${seconds} seconds` : `${Math.round(seconds / 60)} min`;
+      addLog(req.session.userId!, seconds < 60 ? "info" : "warn", "Connection",
+        `${device} could not reach LocalMail at ${address} for ${lasted}: ${OUTAGE_REASONS[why]}${status ? ` (error ${status})` : ""}`
+        + (online ? "" : ". The device had no network"), start);
+    }
+    res.json({ message: "Saved" });
+  });
+
+  app.get("/api/logs/report", requireAuth, async (req, res) => {
+    const userId = req.session.userId!;
+    const storage = getUserStorage(req);
+    const user = (await globalStorage.getUser(userId))!;
+    const accounts = await storage.getAccounts();
+    const others = user.isAdmin ? (await globalStorage.getAllUsers()).filter(u => u.id !== userId) : [];
+    addLog(userId, "info", "Logs", "A troubleshooting report was made");
+    const report = buildReport({
+      version: VERSION,
+      users: [user, ...others],
+      accounts,
+      problems: collectionProblems(userId, accounts),
+      running: new Map(accounts.flatMap(({ id }) => {
+        const since = runningFetches.get(`${userId}:${id}`);
+        return since ? [[id, since] as const] : [];
+      })),
+      emailCount: storage.emailCount,
+      devices: getDevices(userId).length,
+      backup: storage.getBackupConfig() ?? undefined,
+      logs: await savedLogs(await visibleLogs(userId), new Date(Date.now() - KEEP_DAYS * 86_400_000)),
+    });
+    res.type("text/plain").send(report);
   });
 
   app.get("/api/accounts", requireAuth, async (req, res) => {
@@ -1459,10 +1581,7 @@ export async function registerRoutes(
   app.get("/api/accounts/problems", requireAuth, async (req, res) => {
     const userId = req.session.userId!;
     const accounts = await getUserStorage(req).getAccounts();
-    res.json(accounts.flatMap(account => {
-      const key = `${userId}:${account.id}`;
-      return findCollectionProblem(account, scheduledSince.get(key) ?? processStart, runningFetches.get(key)) ?? [];
-    }));
+    res.json(collectionProblems(userId, accounts));
   });
 
   app.post("/api/accounts/test-incoming", requireAuth, async (req, res) => {
@@ -1547,7 +1666,7 @@ export async function registerRoutes(
     addLog(userId, "success", "Accounts", `Account "${account.name}" (${account.email}) added — ${(account.protocol || "pop3").toUpperCase()} ${account.host}:${account.port}`);
 
     if (account.autoFetchEnabled !== false && req.session.userId) {
-      startAutoFetch(req.session.userId, account.id, account.autoFetchInterval || 30);
+      startAutoFetch(req.session.userId, account);
     }
 
     res.json({ ...account, password: "****", smtpPassword: account.smtpPassword ? "****" : undefined });
@@ -1560,7 +1679,11 @@ export async function registerRoutes(
     const { failure: _failure, ...updates } = req.body || {};
     const account = await storage.updateAccount(req.params.id, updates);
     if (!before || !account) return res.status(404).json({ message: "Account not found" });
-    addLog(userId, "info", "Accounts", `Account "${account.name}" (${account.email}) updated`);
+    const changed = Object.entries(ACCOUNT_FIELDS).filter(([field]) => before[field as keyof MailAccount] !== account[field as keyof MailAccount]).map(([, name]) => name);
+    addLog(userId, "info", "Accounts", `Account "${account.name}" (${account.email}) updated${changed.length ? `: ${changed.join(", ")}` : ""}`);
+    if (before.autoFetchEnabled !== false && account.autoFetchEnabled === false) {
+      addLog(userId, "warn", "Auto-fetch", `Automatic checks of ${account.email} were switched off`);
+    }
     const reconnect = (["protocol", "host", "port", "tls", "username", "password"] as const)
       .some(field => before[field] !== account[field]);
     // An old failure says nothing about the new details.
@@ -1568,7 +1691,7 @@ export async function registerRoutes(
 
     if (req.session.userId) {
       if (account.autoFetchEnabled !== false) {
-        startAutoFetch(req.session.userId, account.id, account.autoFetchInterval || 30);
+        startAutoFetch(req.session.userId, account);
         if (reconnect) {
           // Try the new details now, so that a mistake shows up straight away.
           stopImapIdleSession(account.id, userId);

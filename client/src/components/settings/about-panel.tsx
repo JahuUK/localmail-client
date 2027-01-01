@@ -60,6 +60,8 @@ export function AboutPanel() {
             "Check one account for new mail, or all of them, from the menu above the message list",
             "A blue arrow on emails you have replied to",
             "On phones: swipe to archive or delete, and pull down to check for new mail",
+            "Logs are kept for 30 days and survive updates, with starts and stops, sign-ins by device, and lost connections from your phone",
+            "A troubleshooting report to share when you need help, with addresses, names and subjects taken out",
           ],
         },
         {
@@ -81,6 +83,7 @@ export function AboutPanel() {
           items: [
             "One stalled mail check could stop an account collecting on schedule until LocalMail was restarted",
             "A dropped connection during a mail check could stop the whole app",
+            "An email that could not be read or downloaded was skipped without a word. It is now logged, and tried again",
             "Scheduled emails were never sent",
             "\"Message sent\" could appear when nothing had been sent",
             "Monthly cloud backups ran constantly instead of once a month",

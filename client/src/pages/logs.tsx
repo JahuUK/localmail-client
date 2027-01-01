@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { saveBlob } from "@/lib/ios";
 import { useConnection } from "@/lib/connection";
+import { ClearLogsButton, ConnectionHistory, LOG_PERIODS, ReportButton } from "@/components/settings/log-tools";
 import { Trash2, Loader2, AlertCircle, Code, Pause, Play, Download, ArrowDown } from "lucide-react";
 import localMailLogo from "@/assets/localmail.png";
 
@@ -48,13 +49,14 @@ export default function LogsPage() {
   const [paused, setPaused] = useState(false);
   const [filterLevel, setFilterLevel] = useState<string>("all");
   const [filterSource, setFilterSource] = useState<string>("all");
+  const [period, setPeriod] = useState("");
   const [searchText, setSearchText] = useState("");
   const logEndRef = useRef<HTMLDivElement>(null);
 
   const { data: logs = [], isLoading, isError, refetch } = useQuery<LogEntry[]>({
-    queryKey: ["logs"],
-    queryFn: () => apiRequest("GET", "/api/logs").then(r => r.json()),
-    refetchInterval: paused ? false : 2000,
+    queryKey: ["logs", "window", period],
+    queryFn: () => apiRequest("GET", `/api/logs${period && `?days=${period}`}`).then(r => r.json()),
+    refetchInterval: paused || period ? false : 2000,
   });
 
   const clearMutation = useMutation({
@@ -96,7 +98,7 @@ export default function LogsPage() {
 
   return (
     <div className="h-screen flex flex-col bg-[#1e1e1e] text-gray-300" data-testid="page-logs-standalone">
-      <header className="flex items-center justify-between px-4 py-2 bg-[#2d2d2d] border-b border-[#404040] shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#2d2d2d] border-b border-[#404040] shrink-0">
         <div className="flex items-center gap-3">
           <img src={localMailLogo} alt="LocalMail" className="h-6 w-6" />
           <h1 className="text-sm font-medium text-gray-200">LocalMail Activity Logs</h1>
@@ -106,7 +108,7 @@ export default function LogsPage() {
             {warnCount > 0 && <span className="text-yellow-400">{warnCount} warnings</span>}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setPaused(!paused)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors ${
@@ -133,26 +135,24 @@ export default function LogsPage() {
             onClick={exportLogs}
             disabled={filteredLogs.length === 0}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium bg-[#404040] text-gray-300 hover:bg-[#505050] disabled:opacity-40 disabled:cursor-default"
-            title="Export logs"
+            title="Export these entries as they are, including subjects and addresses"
             data-testid="button-export-logs"
           >
             <Download className="w-3.5 h-3.5" />
             Export
           </button>
-          <button
-            onClick={() => clearMutation.mutate()}
+          <ReportButton className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium bg-[#404040] text-gray-300 hover:bg-[#505050] disabled:opacity-40" />
+          <ClearLogsButton
+            onClear={() => clearMutation.mutate()}
             disabled={logs.length === 0}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium bg-red-500/20 text-red-400 hover:bg-red-500/30 disabled:opacity-40 disabled:cursor-default"
-            title="Clear all logs"
-            data-testid="button-clear-logs"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Clear
-          </button>
+          </ClearLogsButton>
         </div>
       </header>
 
-      <div className="flex items-center gap-3 px-4 py-2 bg-[#252525] border-b border-[#404040] shrink-0">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-2 bg-[#252525] border-b border-[#404040] shrink-0">
         <input
           type="text"
           value={searchText}
@@ -161,6 +161,14 @@ export default function LogsPage() {
           className="bg-[#1e1e1e] border border-[#404040] rounded px-3 py-1.5 text-xs text-gray-300 placeholder:text-gray-600 w-64 focus:outline-none focus:border-blue-500"
           data-testid="input-search-logs"
         />
+        <select
+          value={period}
+          onChange={e => setPeriod(e.target.value)}
+          className="bg-[#1e1e1e] border border-[#404040] rounded px-2 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-blue-500"
+          data-testid="select-log-period"
+        >
+          {LOG_PERIODS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
         <select
           value={filterLevel}
           onChange={e => setFilterLevel(e.target.value)}
@@ -194,6 +202,8 @@ export default function LogsPage() {
           </button>
         )}
       </div>
+
+      <div className="p-2 empty:hidden shrink-0"><ConnectionHistory isOpen={connection === "unreachable"} /></div>
 
       <div className="flex-1 overflow-auto font-mono text-xs">
         {isLoading ? (

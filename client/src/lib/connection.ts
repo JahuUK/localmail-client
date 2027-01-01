@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { noteBack, noteLost, type OutageReason } from "./outages";
 
 /**
  * Whether this page can still talk to LocalMail.
@@ -19,11 +20,14 @@ let isBehind = false;
 const listeners = new Set<() => void>();
 const recoveryListeners = new Set<() => void>();
 
-export function setConnection(next: Connection): void {
+export function setConnection(next: Connection, why: OutageReason = "network-error", status?: number): void {
   if (next === "unreachable") {
+    noteLost(why, status);
     isBehind = true;
     dropReads();
   }
+  // Being signed out is an answer too
+  if (next !== "unreachable") noteBack(next === "ok");
   if (next !== connection) {
     connection = next;
     listeners.forEach(listener => listener());
@@ -105,7 +109,7 @@ export async function trackedFetch(url: string, init?: RequestInit): Promise<Res
       res = new Response(await res.arrayBuffer(), { status: res.status, statusText: res.statusText, headers: res.headers });
     }
     // A 401 while signing in is only a wrong password
-    if (!url.startsWith("/api/auth/")) setConnection(judgeResponse(res.status, contentType));
+    if (!url.startsWith("/api/auth/")) setConnection(judgeResponse(res.status, contentType), "proxy-error", res.status);
     return res;
   } catch (err) {
     if (controller.signal.aborted) throw new Error("LocalMail did not answer");
@@ -130,12 +134,17 @@ export async function probeConnection(afresh = false): Promise<void> {
   currentProbe = probe;
   const timer = setTimeout(() => probe.abort(), PROBE_LIMIT_MS);
   let found: Connection = "unreachable";
+  let why: OutageReason = "proxy-error";
+  let status: number | undefined;
   try {
     const res = await fetch("/api/auth/me", { credentials: "include", cache: "no-store", signal: probe.signal });
     found = judgeResponse(res.status, res.headers.get("content-type"));
-  } catch {}
+    status = res.status;
+  } catch {
+    why = probe.signal.aborted ? "no-answer" : "network-error";
+  }
   clearTimeout(timer);
   if (currentProbe !== probe) return; // replaced by a newer one
   currentProbe = null;
-  setConnection(found);
+  setConnection(found, why, status);
 }

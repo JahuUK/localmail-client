@@ -126,11 +126,30 @@ const OFFLINE_PAGE = `<!DOCTYPE html>
 <title>LocalMail</title><style>
 body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f8fc;color:#202124}
 main{max-width:22rem;padding:2rem;text-align:center}h1{font-size:1.25rem}p{color:#5f6368}
-button{font:inherit;font-weight:500;padding:.6rem 1.5rem;border:0;border-radius:1.5rem;background:#1a73e8;color:#fff}
+#past{margin-top:2rem;font-size:.8rem}#past p{margin:.25rem 0}button{font:inherit;font-weight:500;padding:.6rem 1.5rem;border:0;border-radius:1.5rem;background:#1a73e8;color:#fff}
 @media(prefers-color-scheme:dark){body{background:#1f1f1f;color:#e3e3e3}p{color:#bdc1c6}}
 </style></head><body><main><h1>Can't reach LocalMail</h1>
 <p>Check that Tailscale is connected on this device, and that your server is on.</p>
-<button onclick="location.reload()">Try again</button></main></body></html>`;
+<button onclick="location.reload()">Try again</button><div id="past"></div></main><script>
+// The same key and format as client/src/lib/outages.ts
+try {
+  var key = "localmail-outages", list = JSON.parse(localStorage.getItem(key) || "[]");
+  if (!list.some(function (o) { return !o.to; })) {
+    list.push({ from: new Date().toISOString(), why: "network-error", online: navigator.onLine !== false, address: location.host });
+    localStorage.setItem(key, JSON.stringify(list.slice(-50)));
+  }
+  var past = document.getElementById("past"), title = document.createElement("p");
+  title.textContent = "Lost connections on this device:";
+  past.append(title);
+  list.slice(-5).reverse().forEach(function (o) {
+    var line = document.createElement("p");
+    line.textContent = new Date(o.from).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+      + (o.to ? ", back " + new Date(o.to).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ", until now")
+      + ". " + o.address + (o.online ? "" : ", no network");
+    past.append(line);
+  });
+} catch (e) {}
+</script></body></html>`;
 
 self.addEventListener("fetch", event => {
   if (event.request.mode !== "navigate") return;

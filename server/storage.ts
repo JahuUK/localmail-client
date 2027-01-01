@@ -50,7 +50,7 @@ function getEncryptionKey(): Buffer {
   return _encryptionKeyCache;
 }
 
-function encryptString(text: string): string {
+export function encryptString(text: string): string {
   const key = getEncryptionKey();
   const iv = randomBytes(16);
   const cipher = createCipheriv("aes-256-cbc", key, iv);
@@ -59,7 +59,7 @@ function encryptString(text: string): string {
   return iv.toString("hex") + ":" + encrypted;
 }
 
-function decryptString(encrypted: string): string {
+export function decryptString(encrypted: string): string {
   try {
     if (!encrypted.includes(":")) return encrypted;
     const key = getEncryptionKey();
@@ -554,6 +554,10 @@ export class UserStorage {
 
   getKnownMessageIds(): Set<string> {
     return new Set(this.messageIdMap.keys());
+  }
+
+  get emailCount(): number {
+    return this.emailIndex.size;
   }
 
   hasEmail(id: string): boolean {
