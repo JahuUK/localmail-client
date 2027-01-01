@@ -1,15 +1,6 @@
 import { useRef } from "react";
 import { useToast } from "@/hooks/use-toast";
-import type { ComposeAttachment } from "@/lib/mail";
-
-function readFile(file: File): Promise<ComposeAttachment> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve({ name: file.name, size: file.size, type: file.type, dataUrl: reader.result as string });
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
+import { type ComposeAttachment, readAsDataUrl } from "@/lib/mail";
 
 /**
  * Reads the files someone picks for a message, which can take a while for large
@@ -24,7 +15,7 @@ export function useFileReading(attach: (file: ComposeAttachment) => boolean) {
     const reads = Array.from(files).map(async file => {
       let read: ComposeAttachment;
       try {
-        read = await readFile(file);
+        read = { name: file.name, size: file.size, type: file.type, dataUrl: await readAsDataUrl(file) };
       } catch {
         leftOutRef.current++;
         toast({ title: "File not attached", description: `"${file.name}" could not be read.`, variant: "destructive" });

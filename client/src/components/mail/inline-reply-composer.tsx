@@ -41,8 +41,8 @@ export function InlineReplyComposer({
   const [subject, setSubject] = useState(defaults.subject || "");
   const [body, setBody] = useState(defaults.body || "");
 
-  const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
-  const attachmentsRef = useRef<ComposeAttachment[]>([]);
+  const [attachments, setAttachments] = useState<ComposeAttachment[]>(defaults.attachments || []);
+  const attachmentsRef = useRef<ComposeAttachment[]>(attachments);
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [sending, setSending] = useState(false);
@@ -347,7 +347,9 @@ export function InlineReplyComposer({
   };
 
   const getCurrentState = () => ({
-    to, cc, bcc, subject, body, attachments: attachmentsRef.current,
+    to, cc, bcc, subject, body,
+    // The text may have been changed here, so closing the new window has to keep a draft
+    attachments: attachmentsRef.current.map(({ forwarded, ...file }) => file),
     inReplyTo: defaults.inReplyTo,
     references: defaults.references,
     accountEmail: defaults.accountEmail,
@@ -505,7 +507,7 @@ export function InlineReplyComposer({
                   <Paperclip className="h-3 w-3 text-[#5f6368]" />
                   <span className="truncate max-w-[150px]">{att.name}</span>
                   <span className="text-[#80868b]">({formatFileSize(att.size)})</span>
-                  <button onClick={() => removeAttachment(i)} className="text-[#5f6368] hover:text-[#202124]">
+                  <button onClick={() => removeAttachment(i)} className="text-[#5f6368] hover:text-[#202124]" title="Remove" data-testid={`button-inline-remove-attachment-${i}`}>
                     <X className="h-3 w-3" />
                   </button>
                 </div>

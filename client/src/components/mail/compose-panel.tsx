@@ -553,10 +553,10 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     closingRef.current = true;
     try {
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
-      // A reply that was opened and closed again untouched isn't worth a draft
+      // A reply or forward that was opened and closed again untouched isn't worth a draft
       await filesRead();
-      const hasFiles = attachmentsRef.current.length > 0;
-      if ((hasContent || hasFiles || savedFilesRef.current.size > 0) && (userHasEditedRef.current || hasFiles)) {
+      const files = attachmentsRef.current;
+      if ((hasContent || files.length > 0 || savedFilesRef.current.size > 0) && (userHasEditedRef.current || files.some(f => !f.forwarded))) {
         if (!(await saveDraft())) {
           toast({ title: "Draft could not be saved", description: "Your message is still open. Check your connection and try again.", variant: "destructive" });
           return false;
