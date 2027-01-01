@@ -4,6 +4,7 @@ import nodemailer from "nodemailer";
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, writeFileSync, readdirSync, unlinkSync } from "fs";
 import { join } from "path";
+import { describeFailure } from "./collection";
 import { parseEmailInWorker } from "./workerPool.js";
 import { Pop3Client } from "./pop3Client.js";
 
@@ -27,6 +28,67 @@ export interface FetchResult {
   messages: ParsedEmailResult[];
   /** Set when the connection failed part-way; the rest is retried next time. */
   interrupted?: string;
+  /** How many messages the server holds. */
+  onServer: number;
+  /** Mail that is still on the server and could not be collected, in words for the log. */
+  warnings: { level: "warn" | "error"; text: string }[];
+}
+
+/** How often a message that can't be read is downloaded again before giving up. */
+const MAX_READ_ATTEMPTS = 3;
+
+/** Messages that could not be collected, by account id and then by the server's id for them. Forgotten on restart. */
+const troubleAttempts = new Map<string, Map<string, number>>();
+
+/** Collects what went wrong with single messages, so that it is reported but not at every check. */
+class TroubleReport {
+  private refused: string[] = [];
+  private unreadable: string[] = [];
+  private givenUp: string[] = [];
+  private readonly attempts: Map<string, number>;
+
+  constructor(accountId: string) {
+    this.attempts = troubleAttempts.get(accountId) ?? new Map();
+    troubleAttempts.set(accountId, this.attempts);
+  }
+
+  private count(id: string): number {
+    const attempt = (this.attempts.get(id) ?? 0) + 1;
+    this.attempts.set(id, attempt);
+    return attempt;
+  }
+
+  serverRefused(id: string, err: any): void {
+    if (this.count(id) === 1) this.refused.push(err?.message ?? String(err));
+  }
+
+  /** Returns whether to leave the message alone from now on. */
+  couldNotRead(id: string, err: any): boolean {
+    const attempt = this.count(id);
+    if (attempt === 1) this.unreadable.push(err?.message ?? String(err));
+    if (attempt === MAX_READ_ATTEMPTS) this.givenUp.push(err?.message ?? String(err));
+    return attempt >= MAX_READ_ATTEMPTS;
+  }
+
+  solved(id: string): void {
+    this.attempts.delete(id);
+  }
+
+  get warnings(): FetchResult["warnings"] {
+    const say = (level: "warn" | "error", errors: string[], text: string) =>
+      errors.length ? [{ level, text: `${errors.length} email(s) ${text} Reason: ${errors[0]}` }] : [];
+    return [
+      ...say("warn", this.refused, "could not be downloaded, because the mail server refused. Each check tries again."),
+      ...say("warn", this.unreadable, "could not be read. The next checks try again."),
+      ...say("error", this.givenUp, `could not be read after ${MAX_READ_ATTEMPTS} tries and are missing from LocalMail. They are still on the mail server.`),
+    ];
+  }
+}
+
+/** Only the newest messages are looked at, so a full set of new ones may mean that older new ones were passed over. */
+function windowWarning(account: MailAccount, found: number, windowSize: number, onServer: number): FetchResult["warnings"] {
+  if (!account.lastFetched || found < windowSize || onServer <= windowSize) return [];
+  return [{ level: "warn", text: `All of the newest ${windowSize} emails on the server were new. LocalMail looks no further back, so older new ones may be missing.` }];
 }
 
 export function saveAttachmentsToDisk(emailId: string, attachments: ParsedAttachment[], baseDir?: string): void {
@@ -166,7 +228,7 @@ async function testImapConnection(config: {
     return { success: true, message: `IMAP connection successful. ${count} message(s) in INBOX.` };
   } catch (err: any) {
     try { await client.logout(); } catch {}
-    return { success: false, message: `IMAP connection failed: ${err.message}` };
+    return { success: false, message: `IMAP connection failed: ${describeFailure(err).reason}` };
   }
 }
 
@@ -195,6 +257,10 @@ export async function testSmtpConnection(config: {
   }
 }
 
+/** How many of the newest messages a check looks at. */
+const POP3_WINDOW = 50;
+const IMAP_WINDOW = 20;
+
 // In-memory cache of POP3 UIDs already downloaded per account (resets on restart;
 // the messageId dedup in the route handler catches any that slip through after restart).
 const seenPop3Uids = new Map<string, Set<string>>();
@@ -202,6 +268,7 @@ const seenPop3Uids = new Map<string, Set<string>>();
 /** Lets messages be downloaded again, e.g. after restoring an older backup. */
 export function forgetDownloadedMessages(accountId: string): void {
   seenPop3Uids.delete(accountId);
+  troubleAttempts.delete(accountId);
 }
 
 export async function fetchPop3Emails(
@@ -219,6 +286,8 @@ export async function fetchPop3Emails(
   });
 
   const messages: ParsedEmailResult[] = [];
+  const trouble = new TroubleReport(account.id);
+  let onServer = 0;
   const seen = seenPop3Uids.get(account.id) ?? new Set<string>();
   seenPop3Uids.set(account.id, seen);
 
@@ -231,32 +300,42 @@ export async function fetchPop3Emails(
     try {
       const uidl = await pop3.UIDL() as [string, string][];
       const allEntries = Array.isArray(uidl) ? uidl : [];
+      onServer = allEntries.length;
       // Only process the most recent 50; ignore ancient ones beyond that window.
-      pending = allEntries.slice(-50)
+      pending = allEntries.slice(-POP3_WINDOW)
         .filter(([, uid]) => !seen.has(uid))
         .map(([num, uid]) => ({ num: Number(num), uid }));
     } catch {
       // UIDL not supported — fall back to last 20 messages (original behaviour).
       const list = await pop3.LIST();
       const entries = Array.isArray(list) ? list : [];
+      onServer = entries.length;
       pending = entries.slice(-20).map(msg => ({ num: Number(Array.isArray(msg) ? msg[0] : msg) }));
     }
 
     for (const { num, uid } of pending) {
+      const id = uid ?? `message ${num}`;
       let rawSource: Buffer;
       try {
         rawSource = await pop3.retrieve(num);
-      } catch {
+      } catch (err) {
         if (pop3.failure) break;
-        continue; // the server refused this one message
+        trouble.serverRefused(id, err);
+        continue;
       }
-      // Only now is it safe to skip this message next time. Marking it before
-      // the download would lose it if the connection failed.
-      if (uid) seen.add(uid);
 
       try {
-        const parsed = await parseRawEmail(rawSource);
-        if (!parsed) continue;
+        let parsed: ParsedEmailResult;
+        try {
+          parsed = await parseRawEmail(rawSource);
+        } catch (err) {
+          if (trouble.couldNotRead(id, err) && uid) seen.add(uid);
+          continue;
+        }
+        trouble.solved(id);
+        // Only now is it safe to skip this message next time. Marking it any
+        // earlier would lose it if the download or the reading failed.
+        if (uid) seen.add(uid);
         // Skip if already known by RFC 2822 Message-ID (e.g. after a restart).
         if (parsed.email.messageId && knownIds?.has(parsed.email.messageId)) continue;
         messages.push(parsed);
@@ -274,16 +353,20 @@ export async function fetchPop3Emails(
     if (!interrupted) {
       try { await pop3.QUIT(); } catch {}
     }
-    return { messages, interrupted };
+    return { messages, interrupted, onServer, warnings: [...trouble.warnings, ...windowWarning(account, messages.length, POP3_WINDOW, onServer)] };
   } finally {
     pop3.close();
   }
 }
 
-export async function fetchImapEmails(account: MailAccount, knownIds?: Set<string>): Promise<ParsedEmailResult[]> {
+export async function fetchImapEmails(account: MailAccount, knownIds?: Set<string>): Promise<FetchResult> {
   const client = await createImapClient(account);
 
   const results: ParsedEmailResult[] = [];
+  const trouble = new TroubleReport(account.id);
+  let onServer = 0;
+  const finished = (): FetchResult =>
+    ({ messages: results, onServer, warnings: [...trouble.warnings, ...windowWarning(account, results.length, IMAP_WINDOW, onServer)] });
 
   try {
     await client.connect();
@@ -291,10 +374,10 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
     const lock = await client.getMailboxLock("INBOX");
     try {
       const status = await client.status("INBOX", { messages: true });
-      const totalMessages = status.messages || 0;
-      if (totalMessages === 0) return results;
+      const totalMessages = onServer = status.messages || 0;
+      if (totalMessages === 0) return finished();
 
-      const startSeq = Math.max(1, totalMessages - 19);
+      const startSeq = Math.max(1, totalMessages - (IMAP_WINDOW - 1));
       const range = `${startSeq}:*`;
 
       if (knownIds && knownIds.size > 0) {
@@ -306,7 +389,7 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
           if (msgId && knownIds.has(msgId)) continue;
           newSeqNos.push(msg.seq);
         }
-        if (newSeqNos.length === 0) return results;
+        if (newSeqNos.length === 0) return finished();
 
         for await (const message of client.fetch(newSeqNos.join(","), {
           envelope: true,
@@ -314,11 +397,11 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
         })) {
           try {
             const source = message.source;
-            if (!source?.length) continue;
-            const parsed = await parseRawEmail(source);
-            if (parsed) results.push(parsed);
-          } catch {
-            continue;
+            if (!source?.length) throw new Error("The mail server sent it empty");
+            results.push(await parseRawEmail(source));
+            trouble.solved(String(message.uid));
+          } catch (err) {
+            trouble.couldNotRead(String(message.uid), err);
           }
         }
       } else {
@@ -331,11 +414,11 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
             const source = message.source;
             // Pass the Buffer directly — converting to a string first can corrupt
             // bytes > 127 in headers / 8-bit body parts and break MIME parsing.
-            if (!source?.length) continue;
-            const parsed = await parseRawEmail(source);
-            if (parsed) results.push(parsed);
-          } catch {
-            continue;
+            if (!source?.length) throw new Error("The mail server sent it empty");
+            results.push(await parseRawEmail(source));
+            trouble.solved(String(message.uid));
+          } catch (err) {
+            trouble.couldNotRead(String(message.uid), err);
           }
         }
       }
@@ -346,7 +429,7 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
     try { await client.logout(); } catch {}
   }
 
-  return results;
+  return finished();
 }
 
 /**
@@ -397,7 +480,7 @@ async function repairFetchImap(
               const source = message.source;
               if (!source?.length) continue;
               const parsed = await parseRawEmail(source);
-              if (parsed) results.push(parsed);
+              results.push(parsed);
             } catch { continue; }
           }
         } catch { continue; }
@@ -452,7 +535,7 @@ async function repairFetchPop3(
 export async function fetchEmails(account: MailAccount, knownIds?: Set<string>): Promise<FetchResult> {
   const protocol = account.protocol || "pop3";
   if (protocol === "imap") {
-    return { messages: await fetchImapEmails(account, knownIds) };
+    return fetchImapEmails(account, knownIds);
   }
   return fetchPop3Emails(account, knownIds);
 }
@@ -486,25 +569,21 @@ function parseListUnsubscribeHeaders(headers: any): {
   return result;
 }
 
-async function parseRawEmail(rawSource: string | Buffer): Promise<ParsedEmailResult | null> {
-  try {
-    const buffer = Buffer.isBuffer(rawSource) ? rawSource : Buffer.from(rawSource as string);
-    const result = await parseEmailInWorker(buffer);
-    return {
-      email: { ...result.email, snippet: makeSnippet(result.email.body) } as unknown as InsertEmail,
-      rawAttachments: result.rawAttachments.map(att => ({
-        id: att.id,
-        filename: att.filename,
-        contentType: att.contentType,
-        size: att.size,
-        ...(att.cid ? { cid: att.cid } : {}),
-        content: Buffer.from(att.content),
-      })),
-    };
-  } catch (err: any) {
-    console.error("[parseRawEmail] worker failed:", err.message);
-    return null;
-  }
+/** Rejects if the message can't be read. */
+async function parseRawEmail(rawSource: string | Buffer): Promise<ParsedEmailResult> {
+  const buffer = Buffer.isBuffer(rawSource) ? rawSource : Buffer.from(rawSource as string);
+  const result = await parseEmailInWorker(buffer);
+  return {
+    email: { ...result.email, snippet: makeSnippet(result.email.body) } as unknown as InsertEmail,
+    rawAttachments: result.rawAttachments.map(att => ({
+      id: att.id,
+      filename: att.filename,
+      contentType: att.contentType,
+      size: att.size,
+      ...(att.cid ? { cid: att.cid } : {}),
+      content: Buffer.from(att.content),
+    })),
+  };
 }
 
 export async function sendSmtpEmail(
