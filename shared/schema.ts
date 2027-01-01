@@ -197,6 +197,8 @@ export const generalSettingsSchema = z.object({
   /** Save an email's pictures when it arrives, so that opening it loads nothing from the sender. */
   savePictures: z.boolean().default(true),
   showTrackingPixelNotice: z.boolean().default(true),
+  /** Set once someone closes the suggestion to let their password open backups. */
+  hideRecoveryReminder: z.boolean().default(false),
   confirmExternalLinks: z.boolean().default(true),
   trustedDomains: z.array(z.string()).default([]),
   warnDangerousAttachments: z.boolean().default(true),
@@ -295,12 +297,33 @@ export type BackupConfig = z.infer<typeof backupConfigSchema>;
 export const insertBackupConfigSchema = backupConfigSchema;
 export type InsertBackupConfig = z.infer<typeof insertBackupConfigSchema>;
 
+/** A user's backup key, locked with their password. See server/recovery.ts. */
+export const passwordLockSchema = z.object({
+  kdf: z.literal("scrypt"),
+  N: z.number(),
+  r: z.number(),
+  p: z.number(),
+  salt: z.string(),
+  key: z.string(),
+});
+export type PasswordLock = z.infer<typeof passwordLockSchema>;
+
+export const backupRecoverySchema = z.object({
+  passwordLock: passwordLockSchema,
+  serverLock: z.string(),
+  /** The password hash it was made for, so that any change of password is noticed. */
+  madeFor: z.string(),
+  createdAt: z.string(),
+});
+export type BackupRecovery = z.infer<typeof backupRecoverySchema>;
+
 export const userSchema = z.object({
   id: z.string(),
   username: z.string(),
   password: z.string(),
   displayName: z.string().optional(),
   isAdmin: z.boolean().optional(),
+  recovery: backupRecoverySchema.optional(),
 });
 export type User = z.infer<typeof userSchema>;
 export const insertUserSchema = userSchema.omit({ id: true });

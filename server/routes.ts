@@ -6,6 +6,7 @@ import { htmlField, pictureAddresses, picturesOf, restorePictureAddresses, start
 import { insertMailAccountSchema, composeEmailSchema, composeAttachmentSchema, insertLabelSchema, generalSettingsSchema, insertCustomFolderSchema, insertEmailRuleSchema, backupConfigSchema, type Email, type MailAccount } from "@shared/schema";
 import { fetchEmails, fetchEmailsByMessageIds, sendSmtpEmail, testIncomingConnection, testSmtpConnection, saveAttachmentsToDisk, getAttachmentPath, deleteAttachmentFile, forgetDownloadedMessages, decodeAttachment, type ParsedAttachment } from "./mail";
 import { testConnection, runBackup, listBackups, downloadBackup, restoreBackup, startScheduledBackup, stopScheduledBackup, createBackupArchive, getNextBackupTime, getBackupOwner } from "./backup";
+import { enableRecovery, getRecoveryState, isLongEnough, renewRecovery, MIN_RECOVERY_PASSWORD } from "./recovery";
 import { startImapIdleSession, stopImapIdleSession, stopAllImapIdleSessionsForUser } from "./imapIdle.js";
 import { deliverEmail, findSendingAccount, getUndoable, isBeingSent, sendAfterUndoWindow, startOutbox, undoableSendTime, undoSend, whyAccountCannotSend } from "./outbox.js";
 import { startSnoozeTimer, wakeSnoozed } from "./snooze.js";
@@ -51,6 +52,20 @@ const backupLimiter = rateLimit({
   keyGenerator: (req: Request) => (req.session as any)?.userId ?? "unknown",
   message: { message: "Too many backup requests. Please wait before trying again." },
 });
+
+const perUser = (max: number, message: string) => rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => (req.session as any)?.userId ?? "unknown",
+  message: { message },
+});
+
+// Separate from backupLimiter: after losing a server, someone may need several
+// tries to remember which password a backup was made with.
+const restoreLimiter = perUser(20, "Too many restores. Please try again in 15 minutes.");
+const recoveryLimiter = perUser(10, "Too many attempts. Please try again in 15 minutes.");
 
 declare module "express-serve-static-core" {
   interface Request {
@@ -388,6 +403,37 @@ function applyBackupSchedule(userId: string) {
   );
 }
 
+/** Backs up to the cloud now, if that is set up, and records the result. */
+async function backUpNow(userId: string, label: string) {
+  const storage = globalStorage.getUserStorage(userId);
+  const config = storage.getDecryptedBackupConfig();
+  if (!config) return null;
+  addLog(userId, "info", "Backup", `Starting ${label} to ${config.provider.toUpperCase()}...`);
+  storage.flush();
+  const result = await runBackup(userId, config);
+  addLog(userId, result.success ? "success" : "error", "Backup",
+    result.success ? `Completed ${label}: ${result.message} (${result.fileName})` : `Failed ${label}: ${result.message}`);
+  await recordBackupResult(storage, result.success, result.message);
+  // The next scheduled backup counts from this one.
+  if (result.success) applyBackupSchedule(userId);
+  return result;
+}
+
+/** Older backups don't open with the current password, so replace them as the newest one. */
+function backUpAfterRecoveryChange(userId: string) {
+  backUpNow(userId, "backup with the new recovery password")
+    .catch(err => addLog(userId, "error", "Backup", `Backup after the password change failed: ${err.message}`));
+}
+
+/** Call after a password has been typed and accepted. Does nothing unless it has changed since recovery was set up. */
+function keepRecoveryCurrent(userId: string, password: string) {
+  renewRecovery(userId, password).then(renewed => {
+    if (!renewed) return;
+    addLog(userId, "success", "Backup", "Password recovery now uses your current password");
+    backUpAfterRecoveryChange(userId);
+  }).catch(err => addLog(userId, "error", "Backup", `Password recovery could not be moved to your new password: ${err.message}`));
+}
+
 async function initScheduledBackups() {
   for (const user of await globalStorage.getAllUsers()) {
     try {
@@ -425,9 +471,9 @@ async function startCollecting(userId: string, staggerMs = 0): Promise<number> {
 }
 
 /** Restores a backup and makes the running app use it. */
-async function restoreForUser(userId: string, zipPath: string, name: string) {
+async function restoreForUser(userId: string, zipPath: string, name: string, password: unknown) {
   const oldAccounts = await globalStorage.getUserStorage(userId).getAccounts();
-  const result = await restoreBackup(userId, zipPath);
+  const result = await restoreBackup(userId, zipPath, typeof password === "string" ? password : undefined);
   if (result.success) {
     for (const account of oldAccounts) stopAutoFetch(userId, account.id);
     stopAllImapIdleSessionsForUser(userId);
@@ -684,6 +730,7 @@ export async function registerRoutes(
     }
     await startSession(req, user.id, req.body.rememberMe !== false);
     addLog(user.id, "success", "Auth", `User "${user.username}" logged in successfully from ${from} (${earlier}${req.body.rememberMe === false ? "; Remember me is off" : ""})`);
+    keepRecoveryCurrent(user.id, password);
     res.json({ id: user.id, username: user.username, displayName: user.displayName });
   });
 
@@ -718,6 +765,7 @@ export async function registerRoutes(
     }
     await startSession(req, user.id, req.body.rememberMe !== false);
     addLog(user.id, "success", "Auth", `Admin "${user.username}" logged in successfully from ${from} (${earlier}${req.body.rememberMe === false ? "; Remember me is off" : ""})`);
+    keepRecoveryCurrent(user.id, password);
     res.json({ id: user.id, username: user.username, displayName: user.displayName, isAdmin: true });
   });
 
@@ -758,7 +806,12 @@ export async function registerRoutes(
     sessionStore.destroyForUser(String(req.params.id), req.sessionID);
     removeAllDevices(String(req.params.id));
     addLog(req.session.userId!, "warn", "Admin", `Password reset for user "${target?.username || req.params.id}"`);
-    res.json({ message: "Password reset successfully" });
+    const recoveryPaused = !!target && getRecoveryState(target) === "outdated" && !isLongEnough(password);
+    if (recoveryPaused) {
+      addLog(target.id, "warn", "Backup", `Your password was reset to one under ${MIN_RECOVERY_PASSWORD} characters, so backups still open with your previous password only`);
+    }
+    keepRecoveryCurrent(String(req.params.id), password);
+    res.json({ message: "Password reset successfully", recoveryPaused });
   });
 
   app.delete("/api/admin/users/:id", requireAdmin, async (req, res) => {
@@ -1938,19 +1991,30 @@ export async function registerRoutes(
   });
 
   app.post("/api/backup/run", requireAuth, async (req, res) => {
-    const storage = getUserStorage(req);
-    const userId = req.session.userId!;
-    const decrypted = storage.getDecryptedBackupConfig();
-    if (!decrypted) return res.status(400).json({ message: "No backup configuration found" });
-    addLog(userId, "info", "Backup", `Starting manual backup to ${decrypted.provider.toUpperCase()}...`);
-    storage.flush();
-    const result = await runBackup(userId, decrypted);
-    addLog(userId, result.success ? "success" : "error", "Backup",
-      result.success ? `Manual backup completed: ${result.message} (${result.fileName})` : `Manual backup failed: ${result.message}`);
-    await recordBackupResult(storage, result.success, result.message);
-    // The next scheduled backup counts from this one.
-    if (result.success) applyBackupSchedule(userId);
+    const result = await backUpNow(req.session.userId!, "manual backup");
+    if (!result) return res.status(400).json({ message: "No backup configuration found" });
     res.json(result);
+  });
+
+  app.get("/api/backup/recovery", requireAuth, async (req, res) => {
+    const user = await globalStorage.getUser(req.session.userId!);
+    if (!user) return res.status(401).json({ message: "User not found" });
+    res.json({ state: getRecoveryState(user), since: user.recovery?.createdAt ?? null, minLength: MIN_RECOVERY_PASSWORD });
+  });
+
+  app.post("/api/backup/recovery", requireAuth, recoveryLimiter, async (req, res) => {
+    const userId = req.session.userId!;
+    const { password } = req.body;
+    if (typeof password !== "string" || !password) return res.status(400).json({ message: "Enter your LocalMail password" });
+    try {
+      await enableRecovery(userId, password);
+    } catch (err: any) {
+      return res.status(400).json({ message: err.message });
+    }
+    addLog(userId, "success", "Backup", "Password recovery turned on for new backups");
+    const cloudBackup = getUserStorage(req).getBackupConfig() !== null;
+    if (cloudBackup) backUpAfterRecoveryChange(userId);
+    res.json({ message: "Password recovery is on", cloudBackup });
   });
 
   app.get("/api/backup/list", requireAuth, async (req, res) => {
@@ -1994,7 +2058,7 @@ export async function registerRoutes(
   if (!existsSync(uploadDir)) mkdirSync(uploadDir, { recursive: true });
   const upload = multer({ dest: uploadDir, limits: { fileSize: 2 * 1024 * 1024 * 1024 - 1 } });
 
-  app.post("/api/backup/local/restore", requireAuth, backupLimiter, upload.single("backup"), async (req, res) => {
+  app.post("/api/backup/local/restore", requireAuth, restoreLimiter, upload.single("backup"), async (req, res) => {
     const userId = req.session.userId!;
     if (!req.file) return res.status(400).json({ success: false, message: "No file uploaded" });
     const safeUploadDir = resolve(uploadDir);
@@ -2005,7 +2069,7 @@ export async function registerRoutes(
     }
     try {
       addLog(userId, "info", "Backup", `Restoring from uploaded file: ${req.file.originalname}`);
-      res.json(await restoreForUser(userId, safeFilePath, req.file.originalname));
+      res.json(await restoreForUser(userId, safeFilePath, req.file.originalname, req.body?.password));
     } catch (err: any) {
       try { unlinkSync(safeFilePath); } catch {}
       addLog(userId, "error", "Backup", `Local restore failed: ${err.message}`);
@@ -2013,7 +2077,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/backup/restore", requireAuth, async (req, res) => {
+  app.post("/api/backup/restore", requireAuth, restoreLimiter, async (req, res) => {
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
     const { fileName } = req.body;
@@ -2028,7 +2092,7 @@ export async function registerRoutes(
       addLog(userId, "error", "Backup", `Failed to download backup "${fileName}": ${err.message}`);
       return res.status(500).json({ message: `Could not download the backup: ${err.message}` });
     }
-    res.json(await restoreForUser(userId, zipPath, fileName));
+    res.json(await restoreForUser(userId, zipPath, fileName, req.body.password));
   });
 
   setTimeout(() => {

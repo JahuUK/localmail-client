@@ -1,11 +1,13 @@
-import { type BackupConfig } from "@shared/schema";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from "fs";
+import { type BackupConfig, passwordLockSchema } from "@shared/schema";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { pipeline } from "stream/promises";
 import { basename, join, resolve, sep } from "path";
 import archiver from "archiver";
 import AdmZip from "adm-zip";
 import { randomUUID } from "crypto";
-import { canReadEmailFile, canReadSecret, globalStorage } from "./storage.js";
+import { z } from "zod";
+import { canReadEmailFile, canReadSecret, decryptStored, encryptStored, globalStorage, verifyPassword } from "./storage.js";
+import { enableRecovery, getRecoveryState, isLongEnough, isSealed, openWithPassword, openWithServerKey, seal, unseal } from "./recovery.js";
 import { holdRestoredEmails } from "./outbox.js";
 
 const DATA_DIR = "data";
@@ -20,10 +22,65 @@ export function getBackupOwner(fileName: string): string | undefined {
   return BACKUP_NAME.exec(fileName)?.[1];
 }
 
+/** In a backup that its owner's password opens, this file says how. */
+const RECOVERY_FILE = "recovery.json";
+const recoveryFileSchema = z.object({ userId: z.string(), passwordLock: passwordLockSchema, serverLock: z.string() });
+
+/** Applies `change` to every secret in a user's settings file. */
+function changeSecrets(meta: any, change: (value: string) => string) {
+  const at = (holder: any, name: string) => {
+    if (typeof holder?.[name] === "string" && holder[name]) holder[name] = change(holder[name]);
+  };
+  for (const account of Object.values<any>(meta?.accounts || {})) {
+    at(account, "password");
+    at(account, "smtpPassword");
+  }
+  at(meta?.backupConfig?.s3, "secretAccessKey");
+  at(meta?.backupConfig?.azure, "connectionString");
+  at(meta?.backupConfig?.gcp, "keyJson");
+}
+
+/** Adds a user's data, with what the server's key encrypts encrypted with `backupKey` instead. */
+async function addSealedData(archive: archiver.Archiver, userDir: string, prefix: string, backupKey: Buffer) {
+  // One at a time, so that a large mailbox is never all in memory.
+  const add = (name: string, text: string) => new Promise<void>(resolve => {
+    archive.once("entry", () => resolve());
+    archive.append(text, { name: `${prefix}/${name}` });
+  });
+
+  const meta = JSON.parse(readFileSync(join(userDir, "storage.json"), "utf-8"));
+  // Anything the server can't read itself goes in as it is, rather than getting lost.
+  changeSecrets(meta, value => {
+    const text = canReadSecret(value) ? decryptStored(value) : undefined;
+    return text === undefined ? value : seal(backupKey, text);
+  });
+  await add("storage.json", JSON.stringify(meta, null, 2));
+
+  const emailsDir = join(userDir, "emails");
+  for (const file of existsSync(emailsDir) ? readdirSync(emailsDir) : []) {
+    if (!file.endsWith(".json")) continue;
+    let raw: string;
+    try {
+      raw = readFileSync(join(emailsDir, file), "utf-8");
+    } catch (err: any) {
+      if (err.code === "ENOENT") continue; // deleted since the backup started
+      throw err;
+    }
+    await add(`emails/${file}`, canReadEmailFile(raw) ? seal(backupKey, decryptStored(raw)!) : raw);
+  }
+  archive.directory(userDir, prefix, entry =>
+    entry.name === "storage.json" || /^emails\/.*\.json$/.test(entry.name) ? false : entry);
+}
+
 export async function createBackupArchive(userId: string): Promise<string> {
   if (!existsSync(TEMP_DIR)) mkdirSync(TEMP_DIR, { recursive: true });
   const archivePath = join(TEMP_DIR, `backup-${userId}-${Date.now()}.zip`);
   const userDir = join(DATA_DIR, "users", userId);
+  const recovery = (await globalStorage.getUser(userId))?.recovery;
+  const backupKey = recovery && openWithServerKey(recovery.serverLock);
+  if (recovery && !backupKey) {
+    throw new Error("The encryption key has changed, so password recovery has to be turned on again first");
+  }
 
   return new Promise((resolve, reject) => {
     const output = createWriteStream(archivePath);
@@ -35,11 +92,22 @@ export async function createBackupArchive(userId: string): Promise<string> {
 
     archive.pipe(output);
 
-    if (existsSync(userDir)) {
-      archive.directory(userDir, `users/${userId}`);
-    }
-
-    archive.finalize();
+    const add = async () => {
+      if (recovery && backupKey) {
+        const { passwordLock, serverLock } = recovery;
+        archive.append(JSON.stringify({ userId, passwordLock, serverLock }, null, 2), { name: RECOVERY_FILE });
+        await addSealedData(archive, userDir, `users/${userId}`, backupKey);
+      } else if (existsSync(userDir)) {
+        archive.directory(userDir, `users/${userId}`);
+      }
+      await archive.finalize();
+    };
+    add().catch(err => {
+      archive.abort();
+      output.destroy();
+      rmSync(archivePath, { force: true });
+      reject(err);
+    });
   });
 }
 
@@ -281,11 +349,8 @@ export async function downloadBackup(config: BackupConfig, fileName: string): Pr
   }
 }
 
-/**
- * Finds the mailbox in an extracted backup and checks that this installation can
- * read it. Throws, with a message for the user, if restoring would lose data.
- */
-async function checkExtractedBackup(userId: string, extractedDir: string): Promise<{ dir: string; emails: number; unreadable: number }> {
+/** Finds the mailbox in an extracted backup. Throws, with a message for the user, if there is none for them. */
+async function findMailbox(userId: string, extractedDir: string): Promise<{ dir: string; owner: string }> {
   const usersDir = join(extractedDir, "users");
   const owners = existsSync(usersDir) ? readdirSync(usersDir) : [];
   // After a reinstall the user has a new ID, so the backup is under the old one.
@@ -294,8 +359,67 @@ async function checkExtractedBackup(userId: string, extractedDir: string): Promi
   if (owner !== userId && await globalStorage.getUser(owner)) {
     throw new Error("This backup belongs to another user of this LocalMail");
   }
+  return { dir: join(usersDir, owner), owner };
+}
 
-  const dir = join(usersDir, owner);
+/** Thrown when only the password can open a backup, and it is missing or wrong. */
+class PasswordNeeded extends Error {}
+
+/**
+ * Turns a backup that has a key of its own into one encrypted with this server's
+ * key, so that it fits in with the mail that is already here. That is the only
+ * change: the server's own key stays as it is. Nothing is written unencrypted.
+ */
+async function unsealBackup(extractedDir: string, mailbox: { dir: string; owner: string }, password?: string): Promise<void> {
+  const recoveryFile = join(extractedDir, RECOVERY_FILE);
+  if (!existsSync(recoveryFile)) return;
+  let recovery: z.infer<typeof recoveryFileSchema>;
+  try {
+    recovery = recoveryFileSchema.parse(JSON.parse(readFileSync(recoveryFile, "utf-8")));
+  } catch {
+    throw new Error("The recovery details in this backup are missing or damaged");
+  }
+
+  let backupKey = openWithServerKey(recovery.serverLock);
+  if (!backupKey) {
+    if (!password) {
+      throw new PasswordNeeded("This backup is from another server. Enter the LocalMail password you had when it was made");
+    }
+    backupKey = await openWithPassword(recovery.passwordLock, password, mailbox.owner);
+    if (!backupKey) throw new PasswordNeeded("That password does not open this backup. Use the one you had when it was made");
+  }
+
+  const metaFile = join(mailbox.dir, "storage.json");
+  if (existsSync(metaFile)) {
+    let meta: any;
+    try {
+      meta = JSON.parse(readFileSync(metaFile, "utf-8"));
+    } catch {
+      throw new Error("The settings file in this backup is missing or damaged");
+    }
+    const reencrypt = (value: string) => {
+      const text = isSealed(value) ? unseal(backupKey, value) : undefined;
+      return text === undefined ? value : encryptStored(text);
+    };
+    changeSecrets(meta, reencrypt);
+    writeFileSync(metaFile, JSON.stringify(meta, null, 2), "utf-8");
+  }
+  const emailsDir = join(mailbox.dir, "emails");
+  const files = existsSync(emailsDir) ? readdirSync(emailsDir).filter(f => f.endsWith(".json")) : [];
+  for (let i = 0; i < files.length; i++) {
+    const file = join(emailsDir, files[i]);
+    const raw = readFileSync(file, "utf-8");
+    const text = isSealed(raw) ? unseal(backupKey, raw) : undefined;
+    if (text !== undefined) writeFileSync(file, encryptStored(text), "utf-8");
+    if (i % 100 === 99) await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
+/**
+ * Checks that this installation can read an extracted mailbox. Throws, with a
+ * message for the user, if restoring would lose data.
+ */
+async function checkMailbox(dir: string): Promise<{ dir: string; emails: number; unreadable: number }> {
   let meta: any;
   try {
     meta = JSON.parse(readFileSync(join(dir, "storage.json"), "utf-8"));
@@ -323,7 +447,14 @@ async function checkExtractedBackup(userId: string, extractedDir: string): Promi
   return { dir, emails: files.length - unreadable, unreadable };
 }
 
-export async function restoreBackup(userId: string, zipPath: string): Promise<{ success: boolean; message: string }> {
+export interface RestoreResult {
+  success: boolean;
+  message: string;
+  /** Set when the same restore can work with the right password. */
+  needsPassword?: boolean;
+}
+
+export async function restoreBackup(userId: string, zipPath: string, password?: string): Promise<RestoreResult> {
   // The file is deleted afterwards, so only accept one from the temporary folder.
   const zipFile = resolve(zipPath);
   if (!zipFile.startsWith(resolve(TEMP_DIR) + sep)) {
@@ -333,7 +464,9 @@ export async function restoreBackup(userId: string, zipPath: string): Promise<{ 
   try {
     mkdirSync(extractedDir, { recursive: true });
     new AdmZip(zipFile).extractAllTo(extractedDir, true);
-    const backup = await checkExtractedBackup(userId, extractedDir);
+    const mailbox = await findMailbox(userId, extractedDir);
+    await unsealBackup(extractedDir, mailbox, password);
+    const backup = await checkMailbox(mailbox.dir);
 
     const userDir = join(DATA_DIR, "users", userId);
     const keptDir = join(BEFORE_RESTORE_DIR, userId);
@@ -352,6 +485,7 @@ export async function restoreBackup(userId: string, zipPath: string): Promise<{ 
     mkdirSync(BEFORE_RESTORE_DIR, { recursive: true });
     rmSync(keptDir, { recursive: true, force: true });
     renameSync(replacedDir, keptDir);
+    const protectedAgain = await keepRecoveryOn(userId, password);
 
     return {
       success: true,
@@ -360,13 +494,33 @@ export async function restoreBackup(userId: string, zipPath: string): Promise<{ 
         backup.unreadable > 0 ? `${backup.unreadable} could not be read and are not shown.` : "",
         held > 0 ? `${held} unsent email(s) will not go out unless you choose to send them.` : "",
         `The data from before the restore is kept in ${keptDir}.`,
+        protectedAgain ? "New backups can be opened with your password too." : "",
       ].filter(Boolean).join(" "),
     };
   } catch (err: any) {
-    return { success: false, message: err.message || "Restore failed" };
+    return {
+      success: false,
+      message: err.message || "Restore failed",
+      ...(err instanceof PasswordNeeded ? { needsPassword: true } : {}),
+    };
   } finally {
     rmSync(extractedDir, { recursive: true, force: true });
     rmSync(zipFile, { force: true });
+  }
+}
+
+/** After a restore on a new server, protects its backups as well, if the password typed is the one used here. */
+async function keepRecoveryOn(userId: string, password?: string): Promise<boolean> {
+  try {
+    const user = await globalStorage.getUser(userId);
+    if (!user || !password || getRecoveryState(user) !== "off" || !isLongEnough(password)) return false;
+    if (!(await verifyPassword(password, user.password))) return false;
+    await enableRecovery(userId, password);
+    return true;
+  } catch (err) {
+    // The restore itself worked, and recovery can be turned on in Settings.
+    console.error(`User ${userId}: Could not turn on password recovery after a restore:`, err);
+    return false;
   }
 }
 

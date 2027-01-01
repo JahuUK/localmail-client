@@ -11,6 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { BackupRecovery, RestoreDialog, useRecovery } from "@/components/settings/backup-recovery";
 import { SettingsPage } from "@/components/settings/shared";
 
 export function BackupSettings() {
@@ -37,7 +38,11 @@ export function BackupSettings() {
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [localDownloading, setLocalDownloading] = useState(false);
-  const [localRestoring, setLocalRestoring] = useState(false);
+  /** The cloud backup's name or the chosen file, while the restore dialog is open */
+  const [restoreSource, setRestoreSource] = useState<string | File | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
+  const recovery = useRecovery();
   const localFileRef = useRef<HTMLInputElement>(null);
 
   const configQuery = useQuery<BackupConfig | null>({
@@ -144,16 +149,42 @@ export function BackupSettings() {
     }
   };
 
-  const handleRestore = async (fileName: string) => {
-    if (!confirm(`Are you sure you want to restore from "${fileName}"? This will replace all your current emails and settings with the backup data.`)) return;
+  const closeRestore = () => {
+    setRestoreSource(null);
+    setRestoreError("");
+    setNeedsPassword(false);
+    if (localFileRef.current) localFileRef.current.value = "";
+  };
+
+  const handleRestore = async (password?: string) => {
+    if (!restoreSource) return;
     setRestoring(true);
+    setRestoreError("");
     try {
-      const res = await apiRequest("POST", "/api/backup/restore", { fileName });
+      let res: Response;
+      if (typeof restoreSource === "string") {
+        res = await fetch("/api/backup/restore", {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fileName: restoreSource, password }),
+        });
+      } else {
+        const formData = new FormData();
+        if (password) formData.append("password", password);
+        formData.append("backup", restoreSource);
+        res = await fetch("/api/backup/local/restore", { method: "POST", body: formData, credentials: "include" });
+      }
       const data = await res.json();
+      if (data.needsPassword) {
+        // The first time, the question itself says what is needed.
+        if (password) setRestoreError(data.message);
+        setNeedsPassword(true);
+        return;
+      }
       if (data.success) queryClient.invalidateQueries();
       toast({ title: data.success ? "Restore completed" : "Restore failed", description: data.message, variant: data.success ? "default" : "destructive" });
+      closeRestore();
     } catch (err: any) {
-      toast({ title: "Restore failed", description: err.message, variant: "destructive" });
+      setRestoreError(`Restore failed: ${err.message}`);
     } finally {
       setRestoring(false);
     }
@@ -175,35 +206,23 @@ export function BackupSettings() {
     }
   };
 
-  const handleLocalRestore = async (file: File) => {
-    if (!confirm(`Are you sure you want to restore from "${file.name}"? This will replace all your current emails and settings with the backup data.`)) return;
-    setLocalRestoring(true);
-    try {
-      const formData = new FormData();
-      formData.append("backup", file);
-      const res = await fetch("/api/backup/local/restore", { method: "POST", body: formData, credentials: "include" });
-      const data = await res.json();
-      if (data.success) queryClient.invalidateQueries();
-      toast({ title: data.success ? "Restore completed" : "Restore failed", description: data.message, variant: data.success ? "default" : "destructive" });
-    } catch (err: any) {
-      toast({ title: "Restore failed", description: err.message, variant: "destructive" });
-    } finally {
-      setLocalRestoring(false);
-      if (localFileRef.current) localFileRef.current.value = "";
-    }
-  };
-
   const lastBackup = configQuery.data?.lastBackup;
   const lastStatus = configQuery.data?.lastBackupStatus;
 
   return (
     <SettingsPage title="Backup" subtitle="Keep a copy of your mail and settings, and bring it back if you need to">
+      <BackupRecovery />
+
+      <Separator />
+
       <div>
         <h3 className="text-base font-medium text-[#202124] mb-1">Local Backup</h3>
         <p className="text-sm text-[#5f6368]">Download a backup file to your computer or restore from a local file</p>
-        <p className="text-sm text-[#5f6368] mt-2" data-testid="text-backup-key-note">
-          Backups do not include your encryption key. To restore on a new server you need the same ENCRYPTION_KEY, so keep a copy of it somewhere safe.
-        </p>
+        {recovery?.state === "off" && (
+          <p className="text-sm text-[#5f6368] mt-2" data-testid="text-backup-key-note">
+            Until you turn that on, a new server needs the same ENCRYPTION_KEY to restore a backup, so keep a copy of it somewhere safe.
+          </p>
+        )}
       </div>
 
       <div className="flex items-center gap-3 flex-wrap">
@@ -220,16 +239,16 @@ export function BackupSettings() {
             data-testid="input-local-restore-file"
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) handleLocalRestore(file);
+              if (file) setRestoreSource(file);
             }}
           />
           <Button
             onClick={() => localFileRef.current?.click()}
-            disabled={localRestoring}
+            disabled={restoring}
             variant="outline"
             data-testid="button-local-restore"
           >
-            {localRestoring ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RotateCcw className="w-4 h-4 mr-2" />}
+            {restoring ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RotateCcw className="w-4 h-4 mr-2" />}
             Restore from File
           </Button>
         </div>
@@ -424,7 +443,7 @@ export function BackupSettings() {
                   </p>
                 </div>
                 <Button
-                  onClick={() => handleRestore(backup.name)}
+                  onClick={() => setRestoreSource(backup.name)}
                   disabled={restoring}
                   variant="outline"
                   size="sm"
@@ -439,6 +458,10 @@ export function BackupSettings() {
           </div>
         )}
       </div>
+      <RestoreDialog
+        name={restoreSource === null ? null : typeof restoreSource === "string" ? restoreSource : restoreSource.name}
+        busy={restoring} needsPassword={needsPassword} error={restoreError} onRestore={handleRestore} onClose={closeRestore}
+      />
     </SettingsPage>
   );
 }
