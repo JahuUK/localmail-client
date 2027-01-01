@@ -951,7 +951,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       {/* Gmail-style Sidebar */}
       <div className={`flex-shrink-0 flex flex-col h-full pt-2 pl-2 bg-[#f6f8fc] dark:bg-[#1f1f1f]
         fixed md:static inset-y-0 left-0 z-40 md:z-auto
-        ${sidebarCollapsed ? "w-[280px] md:w-[68px]" : "w-[280px] md:w-[256px]"}
+        ${sidebarCollapsed ? "w-[280px] md:w-[68px]" : "w-[280px] md:w-[272px]"}
         transition-transform duration-300
         ${mobileSidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"}
       `}>
@@ -1077,6 +1077,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                     <button
                       key={cf.id}
                       onClick={() => handleFolderClick(`custom:${cf.id}`)}
+                      title={cf.name}
                       onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
                       onDragEnter={(e) => { e.preventDefault(); setDragOverFolder(`custom:${cf.id}`); }}
                       onDragLeave={() => { if (dragOverFolder === `custom:${cf.id}`) setDragOverFolder(null); }}
@@ -1099,7 +1100,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                       }`}
                       data-testid={`folder-custom-${cf.id}`}
                     >
-                      <Folder className="w-[18px] h-[18px]" style={{ color: cf.color }} />
+                      <Folder className="w-[18px] h-[18px] flex-shrink-0" style={{ color: cf.color }} />
                       <span className="truncate flex-1 text-left">{cf.name}</span>
                       {(unreadCounts[`custom:${cf.id}`] || 0) > 0 && (
                         <span className="text-xs font-semibold">{unreadCounts[`custom:${cf.id}`]}</span>
@@ -1131,7 +1132,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                         <button
                           key={email}
                           onClick={() => handleAccountClick(email)}
-                          className={`w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
+                          title={email}
+                          className={`w-full flex items-center gap-3 pl-6 pr-1 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
                             isActive
                               ? "bg-[#d3e3fd] text-[#001d35] font-semibold"
                               : "text-[#444746] hover:bg-[#e8eaed]/60"
@@ -1141,7 +1143,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                           <AtSign className="w-3.5 h-3.5 flex-shrink-0" style={{ color: accColor }} />
                           <span className="truncate text-xs">{email}</span>
                           {collectionProblems.some(p => p.email === email) && (
-                            <span title="Not collecting mail" className="ml-auto flex-shrink-0">
+                            <span title="Not collecting mail" className="ml-auto mr-2 flex-shrink-0">
                               <AlertCircle className="w-4 h-4 text-[#c5221f]" aria-label="Not collecting mail" data-testid={`account-warning-${email}`} />
                             </span>
                           )}
@@ -1172,6 +1174,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
                       <button
                         key={label.id}
                         onClick={() => handleLabelClick(label.id)}
+                        title={label.name}
                         className={`w-full flex items-center gap-4 pl-6 pr-3 h-11 md:h-8 text-sm rounded-r-full transition-colors ${
                           isActive
                             ? "bg-[#d3e3fd] text-[#001d35] font-semibold"
