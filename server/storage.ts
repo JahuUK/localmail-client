@@ -313,6 +313,7 @@ export class UserStorage {
       blockTrackingPixels: true,
       savePictures: true,
       showTrackingPixelNotice: true,
+      hideRecoveryReminder: false,
       confirmExternalLinks: true,
       trustedDomains: [],
       warnDangerousAttachments: true,

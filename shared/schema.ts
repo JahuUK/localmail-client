@@ -195,6 +195,8 @@ export const generalSettingsSchema = z.object({
   /** Save an email's pictures when it arrives, so that opening it loads nothing from the sender. */
   savePictures: z.boolean().default(true),
   showTrackingPixelNotice: z.boolean().default(true),
+  /** Set once someone closes the suggestion to let their password open backups. */
+  hideRecoveryReminder: z.boolean().default(false),
   confirmExternalLinks: z.boolean().default(true),
   trustedDomains: z.array(z.string()).default([]),
   warnDangerousAttachments: z.boolean().default(true),
@@ -307,6 +309,7 @@ export type PasswordLock = z.infer<typeof passwordLockSchema>;
 export const backupRecoverySchema = z.object({
   passwordLock: passwordLockSchema,
   serverLock: z.string(),
+  /** The password hash it was made for, so that any change of password is noticed. */
   madeFor: z.string(),
   createdAt: z.string(),
 });

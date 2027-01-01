@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt } from "crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "crypto";
 import { decryptStored, encryptStored, globalStorage, verifyPassword } from "./storage";
 import type { BackupRecovery, PasswordLock, User } from "@shared/schema";
 
@@ -80,24 +80,20 @@ function parseKey(hex: string | undefined): Buffer | undefined {
 
 export const isLongEnough = (password: string): boolean => Array.from(password).length >= MIN_RECOVERY_PASSWORD;
 
-// Says which password the lock was made with, so that any way of changing the
-// password is noticed, without a second copy of its hash.
-const fingerprint = (user: User) => createHash("sha256").update(user.password).digest("hex");
-
 export type RecoveryState = "off" | "on" | "outdated";
 
 /** "outdated" means that backups still open with an earlier password, not the current one. */
 export function getRecoveryState(user: User): RecoveryState {
   if (!user.recovery) return "off";
-  return user.recovery.madeFor === fingerprint(user) && openWithServerKey(user.recovery.serverLock) ? "on" : "outdated";
+  return user.recovery.madeFor === user.password && openWithServerKey(user.recovery.serverLock) ? "on" : "outdated";
 }
 
 /** Makes this user's future backups open with their password. The password must be their current one. */
 export async function enableRecovery(userId: string, password: string): Promise<void> {
   const user = await globalStorage.getUser(userId);
   if (!user) throw new Error("User not found");
-  const madeFor = fingerprint(user);
-  if (!(await verifyPassword(password, user.password))) throw new Error("That is not your LocalMail password");
+  const madeFor = user.password;
+  if (!(await verifyPassword(password, madeFor))) throw new Error("That is not your LocalMail password");
   if (!isLongEnough(password)) {
     throw new Error(`Your password needs at least ${MIN_RECOVERY_PASSWORD} characters to protect a backup`);
   }

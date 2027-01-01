@@ -29,6 +29,7 @@ import brandIcon from "@/assets/localmail.png";
 import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
 import { ConnectionAlert } from "@/components/mail/connection-alert";
 import { UndoSendStrip } from "@/components/mail/undo-send-strip";
+import { RecoveryReminder } from "@/components/mail/recovery-reminder";
 import { CollectionAlert } from "@/components/mail/collection-alert";
 import { ComposePanel } from "@/components/mail/compose-panel";
 import { CheckMailMenu } from "@/components/mail/check-mail-menu";
@@ -1228,6 +1229,8 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
           onCheck={checkForNewMail}
           onOpenAccounts={() => openSettings("accounts")}
         />
+        {/* Not on an empty mailbox: somebody new has nothing to back up yet */}
+        {accounts.length > 0 && <RecoveryReminder settings={settings} onOpenBackup={() => openSettings("backup")} />}
         {/* Top Search Bar */}
         <header className="flex flex-col">
           <div className="h-14 flex items-center px-2 gap-2">
