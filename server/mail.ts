@@ -28,10 +28,12 @@ export interface FetchResult {
   messages: ParsedEmailResult[];
   /** Set when the connection failed part-way; the rest is retried next time. */
   interrupted?: string;
+  /** There is more new mail than fits in one round, so check again at once. */
+  more?: boolean;
   /** How many messages the server holds. */
   onServer: number;
   /** Mail that is still on the server and could not be collected, in words for the log. */
-  warnings: { level: "warn" | "error"; text: string }[];
+  warnings: { level: "info" | "warn" | "error"; text: string }[];
 }
 
 /** How often a message that can't be read is downloaded again before giving up. */
@@ -70,6 +72,11 @@ class TroubleReport {
     return attempt >= MAX_READ_ATTEMPTS;
   }
 
+  /** Outside the window, messages like these must not hold up the others. */
+  isGivenUp(id: string): boolean {
+    return (this.attempts.get(id) ?? 0) >= MAX_READ_ATTEMPTS;
+  }
+
   solved(id: string): void {
     this.attempts.delete(id);
   }
@@ -85,10 +92,38 @@ class TroubleReport {
   }
 }
 
-/** Only the newest messages are looked at, so a full set of new ones may mean that older new ones were passed over. */
-function windowWarning(account: MailAccount, found: number, windowSize: number, onServer: number): FetchResult["warnings"] {
-  if (!account.lastFetched || found < windowSize || onServer <= windowSize) return [];
-  return [{ level: "warn", text: `All of the newest ${windowSize} emails on the server were new. LocalMail looks no further back, so older new ones may be missing.` }];
+/** A check normally looks at this many of the newest messages, and further back only if all of them are new. */
+const POP3_WINDOW = 50;
+const IMAP_WINDOW = 20;
+/** Headers asked for at a time when looking back over IMAP. */
+const LOOK_BACK_BATCH = 50;
+/** Downloaded together. The rest follow in another round, so that a large backlog does not fill the memory. */
+const MAX_PER_ROUND = 100;
+/** Looking back ends after this many messages in a row that are known or too old. One stray may sit between new ones. */
+const STOP_AFTER = 10;
+/** Clocks differ, and a message can take a while to reach the mailbox. */
+const LOOK_BACK_MARGIN_MS = 24 * 60 * 60_000;
+
+/**
+ * Mail that arrived before this is not looked for outside the window. Without it,
+ * old mail that was never meant to be collected would pour in.
+ */
+function lookBackTo(account: MailAccount): number | undefined {
+  const until = account.collectedUntil ?? account.lastFetched;
+  return until ? new Date(until).getTime() - LOOK_BACK_MARGIN_MS : undefined;
+}
+
+/** What a message's headers say about its id and its arrival. */
+export function readArrival(headers: string): { messageId?: string; arrived?: number } {
+  const unfolded = headers.replace(/\r?\n[ \t]+/g, " ");
+  const field = (name: string) => new RegExp(`^${name}:\\s*(.*)$`, "im").exec(unfolded)?.[1].trim();
+  // The mail server itself adds the first Received. Date is the sender's, and can be wrong.
+  const time = Date.parse(field("Received")?.split(";").pop()?.replace(/\(.*?\)/g, "") ?? "") || Date.parse(field("Date") ?? "");
+  return { messageId: /<[^>]+>/.exec(field("Message-ID") ?? "")?.[0], arrived: Number.isNaN(time) ? undefined : time };
+}
+
+function lookedBack(found: number): FetchResult["warnings"] {
+  return found ? [{ level: "info", text: `There was more new mail than usual, so this check looked further back and found ${found} more` }] : [];
 }
 
 export function saveAttachmentsToDisk(emailId: string, attachments: ParsedAttachment[], baseDir?: string): void {
@@ -257,10 +292,6 @@ export async function testSmtpConnection(config: {
   }
 }
 
-/** How many of the newest messages a check looks at. */
-const POP3_WINDOW = 50;
-const IMAP_WINDOW = 20;
-
 // In-memory cache of POP3 UIDs already downloaded per account (resets on restart;
 // the messageId dedup in the route handler catches any that slip through after restart).
 const seenPop3Uids = new Map<string, Set<string>>();
@@ -288,6 +319,8 @@ export async function fetchPop3Emails(
   const messages: ParsedEmailResult[] = [];
   const trouble = new TroubleReport(account.id);
   let onServer = 0;
+  let more = false;
+  const notes: FetchResult["warnings"] = [];
   const seen = seenPop3Uids.get(account.id) ?? new Set<string>();
   seenPop3Uids.set(account.id, seen);
 
@@ -301,10 +334,13 @@ export async function fetchPop3Emails(
       const uidl = await pop3.UIDL() as [string, string][];
       const allEntries = Array.isArray(uidl) ? uidl : [];
       onServer = allEntries.length;
-      // Only process the most recent 50; ignore ancient ones beyond that window.
-      pending = allEntries.slice(-POP3_WINDOW)
-        .filter(([, uid]) => !seen.has(uid))
-        .map(([num, uid]) => ({ num: Number(num), uid }));
+      const entries = allEntries.map(([num, uid]) => ({ num: Number(num), uid }));
+      pending = entries.slice(-POP3_WINDOW).filter(({ uid }) => !seen.has(uid));
+      if (pending.length === POP3_WINDOW) {
+        const older = await findOlderPop3(pop3, entries.slice(0, -POP3_WINDOW), lookBackTo(account), seen, trouble, knownIds);
+        notes.push(...older.notes);
+        pending = [...older.found, ...pending];
+      }
     } catch {
       // UIDL not supported — fall back to last 20 messages (original behaviour).
       const list = await pop3.LIST();
@@ -313,7 +349,9 @@ export async function fetchPop3Emails(
       pending = entries.slice(-20).map(msg => ({ num: Number(Array.isArray(msg) ? msg[0] : msg) }));
     }
 
-    for (const { num, uid } of pending) {
+    // Oldest first: if this ends early, what is left are the newest, and the next check finds those
+    more = pending.length > MAX_PER_ROUND;
+    for (const { num, uid } of pending.slice(0, MAX_PER_ROUND)) {
       const id = uid ?? `message ${num}`;
       let rawSource: Buffer;
       try {
@@ -353,10 +391,43 @@ export async function fetchPop3Emails(
     if (!interrupted) {
       try { await pop3.QUIT(); } catch {}
     }
-    return { messages, interrupted, onServer, warnings: [...trouble.warnings, ...windowWarning(account, messages.length, POP3_WINDOW, onServer)] };
+    return { messages, interrupted, more, onServer, warnings: [...notes, ...trouble.warnings] };
   } finally {
     pop3.close();
   }
+}
+
+/** New messages older than the window, oldest first. Reads headers only, from the newest back. */
+async function findOlderPop3(
+  pop3: Pop3Client,
+  older: { num: number; uid: string }[],
+  since: number | undefined,
+  seen: Set<string>,
+  trouble: TroubleReport,
+  knownIds?: Set<string>,
+): Promise<{ found: { num: number; uid: string }[]; notes: FetchResult["warnings"] }> {
+  const found: { num: number; uid: string }[] = [];
+  if (since === undefined) return { found, notes: [] };
+  let passedOver = 0;
+  for (const entry of older.reverse()) {
+    if (passedOver >= STOP_AFTER) break;
+    passedOver++;
+    if (seen.has(entry.uid) || trouble.isGivenUp(entry.uid)) continue;
+    let headers: string;
+    try {
+      headers = await pop3.headers(entry.num);
+    } catch (err: any) {
+      if (pop3.failure) throw pop3.failure;
+      if (found.length > 0) continue;
+      return { found, notes: [{ level: "warn", text: `All of the newest ${POP3_WINDOW} emails on the server were new, and it does not let LocalMail look further back. Older new ones may be missing. Reason: ${err.message}` }] };
+    }
+    const { messageId, arrived } = readArrival(headers);
+    if (messageId && knownIds?.has(messageId)) continue;
+    if (arrived !== undefined && arrived < since) continue;
+    found.unshift(entry);
+    passedOver = 0;
+  }
+  return { found, notes: lookedBack(found.length) };
 }
 
 export async function fetchImapEmails(account: MailAccount, knownIds?: Set<string>): Promise<FetchResult> {
@@ -365,8 +436,10 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
   const results: ParsedEmailResult[] = [];
   const trouble = new TroubleReport(account.id);
   let onServer = 0;
+  let more = false;
+  const notes: FetchResult["warnings"] = [];
   const finished = (): FetchResult =>
-    ({ messages: results, onServer, warnings: [...trouble.warnings, ...windowWarning(account, results.length, IMAP_WINDOW, onServer)] });
+    ({ messages: results, more, onServer, warnings: [...notes, ...trouble.warnings] });
 
   try {
     await client.connect();
@@ -383,13 +456,33 @@ export async function fetchImapEmails(account: MailAccount, knownIds?: Set<strin
       if (knownIds && knownIds.size > 0) {
         // Two-pass: fetch envelopes first (lightweight) to find which messages
         // are genuinely new, then download full source only for those.
-        const newSeqNos: number[] = [];
+        let newSeqNos: number[] = [];
         for await (const msg of client.fetch(range, { envelope: true })) {
           const msgId = msg.envelope?.messageId;
           if (msgId && knownIds.has(msgId)) continue;
           newSeqNos.push(msg.seq);
         }
         if (newSeqNos.length === 0) return finished();
+
+        const since = lookBackTo(account);
+        if (since !== undefined && newSeqNos.length >= IMAP_WINDOW) {
+          const older: number[] = [];
+          for (let end = startSeq - 1; end >= 1; end -= LOOK_BACK_BATCH) {
+            const before = older.length;
+            for await (const msg of client.fetch(`${Math.max(1, end - LOOK_BACK_BATCH + 1)}:${end}`, { envelope: true, internalDate: true })) {
+              const msgId = msg.envelope?.messageId;
+              if (msgId && knownIds.has(msgId)) continue;
+              if (msg.internalDate && new Date(msg.internalDate).getTime() < since) continue;
+              if (!trouble.isGivenUp(String(msg.uid))) older.push(msg.seq);
+            }
+            if (older.length === before) break;
+          }
+          notes.push(...lookedBack(older.length));
+          // Oldest first, like for POP3: a round that ends early leaves the newest
+          newSeqNos = [...older, ...newSeqNos].sort((a, b) => a - b);
+          more = newSeqNos.length > MAX_PER_ROUND;
+          newSeqNos = newSeqNos.slice(0, MAX_PER_ROUND);
+        }
 
         for await (const message of client.fetch(newSeqNos.join(","), {
           envelope: true,

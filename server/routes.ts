@@ -171,6 +171,9 @@ export { addLog };
 // Accounts being fetched right now, by `${userId}:${accountId}`, with the start time.
 const runningFetches = new Map<string, number>();
 
+/** Of up to 100 emails each, so that a check always ends. */
+const MAX_ROUNDS = 50;
+
 /** The same words as the warning in the app. Without quotes, which the troubleshooting report blanks out. */
 const reasonFor = (err: unknown) => describeFailure(err).reason.replace(/"/g, "");
 
@@ -182,9 +185,19 @@ async function fetchAndImport(
   source: string,
 ) {
   try {
-    const result = await downloadAndFile(userId, storage, account, source);
+    const startedAt = new Date().toISOString();
+    let result = await downloadAndFile(userId, storage, account, source);
+    for (let round = 1; result.more && !result.interrupted && result.downloaded > 0 && round < MAX_ROUNDS; round++) {
+      const next = await downloadAndFile(userId, storage, account, source);
+      result = { ...next, imported: result.imported + next.imported, skipMsg: next.skipMsg || result.skipMsg };
+    }
     const failure = (await storage.getAccount(account.id))?.failure;
-    await storage.updateAccount(account.id, { lastFetched: new Date().toISOString(), failure: undefined });
+    await storage.updateAccount(account.id, {
+      lastFetched: new Date().toISOString(),
+      failure: undefined,
+      // Until everything is in, the next check has to look as far back as this one
+      collectedUntil: result.interrupted || result.more ? account.collectedUntil ?? account.lastFetched ?? undefined : startedAt,
+    });
     if (failure) {
       const minutes = Math.round((Date.now() - new Date(failure.since).getTime()) / 60_000);
       addLog(userId, "success", source, `${account.email} is collecting mail again, after ${minutes} min of trouble`);
@@ -203,12 +216,12 @@ async function downloadAndFile(
   storage: UserStorage,
   account: MailAccount,
   source: string,
-): Promise<{ imported: number; skipMsg: string; interrupted?: string }> {
+): Promise<{ imported: number; downloaded: number; skipMsg: string; interrupted?: string; more?: boolean }> {
   const proto = (account.protocol || "pop3").toUpperCase();
   addLog(userId, "info", source, `Fetching emails for ${account.email} via ${proto}...`);
   const startTime = Date.now();
   const knownIds = storage.getKnownMessageIds();
-  const { messages: results, interrupted, onServer, warnings } = await fetchEmails(account, knownIds);
+  const { messages: results, interrupted, more, onServer, warnings } = await fetchEmails(account, knownIds);
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
   addLog(userId, "info", source, `${proto} server returned ${results.length} new message(s) for ${account.email} in ${elapsed}s (${onServer} on the server)`);
   for (const { level, text } of warnings) addLog(userId, level, source, `${account.email}: ${text}`);
@@ -271,7 +284,7 @@ async function downloadAndFile(
   if (imported > 0) await storage.settleFollowUps();
   void pushNewMail(userId, storage, newInInbox);
   const skipMsg = duplicates > 0 ? ` (${duplicates} duplicates skipped)` : "";
-  return { imported, skipMsg, interrupted };
+  return { imported, downloaded: results.length, skipMsg, interrupted, more };
 }
 
 /**
@@ -1623,7 +1636,7 @@ export async function registerRoutes(
     const storage = getUserStorage(req);
     const userId = req.session.userId!;
     const before = await storage.getAccount(req.params.id);
-    const { failure: _failure, ...updates } = req.body || {};
+    const { failure: _failure, collectedUntil: _collectedUntil, ...updates } = req.body || {};
     const account = await storage.updateAccount(req.params.id, updates);
     if (!before || !account) return res.status(404).json({ message: "Account not found" });
     const changed = Object.entries(ACCOUNT_FIELDS).filter(([field]) => before[field as keyof MailAccount] !== account[field as keyof MailAccount]).map(([, name]) => name);
