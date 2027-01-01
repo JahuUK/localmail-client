@@ -81,6 +81,8 @@ export class Pop3Client extends Pop3 {
       return undoDotStuffing(Buffer.concat(chunks));
     });
   }
+  /** Only the headers, for deciding whether to download the message. */
+  headers(msgNumber: number): Promise<string> { return this.guard(() => super.TOP(msgNumber, 0)); }
   DELE(msgNumber: number) { return this.guard(() => super.DELE(msgNumber)); }
   QUIT() { return this.guard(() => super.QUIT()); }
 

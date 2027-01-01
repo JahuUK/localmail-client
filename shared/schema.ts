@@ -153,6 +153,8 @@ export const mailAccountSchema = z.object({
   smtpTls: z.boolean().optional(),
   /** When a check for mail last worked. */
   lastFetched: z.string().nullable(),
+  /** All mail that arrived before this has been collected. A check that ends early does not move it. */
+  collectedUntil: z.string().optional(),
   failure: collectionFailureSchema.optional(),
   autoFetchEnabled: z.boolean().optional(),
   autoFetchInterval: z.number().optional(),
@@ -163,7 +165,7 @@ export const mailAccountSchema = z.object({
 /** smtpPassword is used when a stored account has one, but the forms do not set it. */
 export type MailAccount = z.infer<typeof mailAccountSchema> & { smtpPassword?: string };
 
-export const insertMailAccountSchema = mailAccountSchema.omit({ id: true, lastFetched: true, failure: true });
+export const insertMailAccountSchema = mailAccountSchema.omit({ id: true, lastFetched: true, collectedUntil: true, failure: true });
 export type InsertMailAccount = z.infer<typeof insertMailAccountSchema> & { smtpPassword?: string };
 
 export const pop3AccountSchema = mailAccountSchema;

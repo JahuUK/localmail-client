@@ -542,7 +542,8 @@ export class UserStorage {
   }
 
   getKnownMessageIds(): Set<string> {
-    return new Set(this.messageIdMap.keys());
+    // Deleted ones too, or a check that looks far back would download them again
+    return new Set([...this.messageIdMap.keys(), ...this.deletedMessageIds]);
   }
 
   get emailCount(): number {

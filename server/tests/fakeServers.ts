@@ -102,6 +102,46 @@ export async function startImap(onFetch?: (socket: net.Socket) => void) {
   return { port, close: closer(server, sockets) };
 }
 
+/** IMAP server holding these messages, oldest first. */
+export async function startImapMailbox(messages: { text: string; arrived: Date }[]) {
+  const sockets = new Set<net.Socket>();
+  const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+  const internalDate = (d: Date) => `${String(d.getUTCDate()).padStart(2, "0")}-${months[d.getUTCMonth()]}-${d.getUTCFullYear()} ${d.toISOString().slice(11, 19)} +0000`;
+  const server = net.createServer(socket => {
+    socket.write("* OK [CAPABILITY IMAP4rev1] ready\r\n");
+    let buffer = "";
+    socket.on("data", data => {
+      buffer += data.toString();
+      const lines = buffer.split("\r\n");
+      buffer = lines.pop()!;
+      for (const line of lines) {
+        const [tag, cmd = "", set = ""] = line.split(" ");
+        const upper = cmd.toUpperCase();
+        if (upper === "CAPABILITY") socket.write("* CAPABILITY IMAP4rev1\r\n");
+        if (upper === "LIST") socket.write('* LIST (\\HasNoChildren) "/" INBOX\r\n');
+        if (upper === "SELECT") socket.write(`* FLAGS (\\Seen)\r\n* ${messages.length} EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 999] ok\r\n`);
+        if (upper === "STATUS") socket.write(`* STATUS INBOX (MESSAGES ${messages.length})\r\n`);
+        if (upper === "FETCH") {
+          const wanted = set.split(",").flatMap(part => {
+            const [from, to = from] = part.split(":").map(n => (n === "*" ? messages.length : Number(n)));
+            return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+          });
+          for (const seq of wanted) {
+            const { text, arrived } = messages[seq - 1];
+            const id = /^Message-ID: (.*)$/m.exec(text)![1].trim();
+            const body = line.includes("BODY") ? ` BODY[] {${text.length}}\r\n${text}` : "";
+            socket.write(`* ${seq} FETCH (UID ${seq} INTERNALDATE "${internalDate(arrived)}" ENVELOPE (NIL "x" NIL NIL NIL NIL NIL NIL NIL "${id}")${body})\r\n`);
+          }
+        }
+        if (upper === "LOGOUT") { socket.end(`* BYE\r\n${tag} OK done\r\n`); return; }
+        socket.write(`${tag} OK done\r\n`);
+      }
+    });
+  });
+  const port = await listen(server, sockets);
+  return { port, close: closer(server, sockets) };
+}
+
 export interface FakeSmtp {
   port: number;
   /** Raw source of every accepted message. */

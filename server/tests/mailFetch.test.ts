@@ -5,7 +5,7 @@ import { Worker } from "worker_threads";
 import type { MailAccount } from "@shared/schema";
 import { fetchImapEmails, fetchPop3Emails, testIncomingConnection } from "../mail";
 import { parseEmailInWorker } from "../workerPool";
-import { message, startImap, startPop3 } from "./fakeServers";
+import { message, startImap, startImapMailbox, startPop3 } from "./fakeServers";
 
 const QUICK = { inactivityTimeoutMs: 300 };
 
@@ -41,7 +41,7 @@ test("POP3: an empty mailbox is not an error", async t => {
   const server = await startPop3([]);
   t.after(server.close);
   assert.deepEqual(await fetchPop3Emails(account("pop3", server.port), undefined, QUICK),
-    { messages: [], interrupted: undefined, onServer: 0, warnings: [] });
+    { messages: [], interrupted: undefined, more: false, onServer: 0, warnings: [] });
 });
 
 for (const stage of ["CONNECT", "USER", "PASS", "UIDL", "RETR"]) {
@@ -185,12 +185,90 @@ test("POP3: a message the server refuses is reported once, and the rest arrive",
   assert.deepEqual((await fetchPop3Emails(acct, undefined, QUICK)).warnings, []);
 });
 
-test("POP3: more new mail than a check looks at is reported, but not for a new account", async t => {
-  const server = await startPop3(Array.from({ length: 51 }, (_, i) => message(i + 1)));
+const DAY = 86_400_000;
+/** Messages 1 to `count`, one a minute, the last of them now. Older than `oldest` came long ago. */
+function mailbox(count: number, oldest = 1): string[] {
+  return Array.from({ length: count }, (_, i) => {
+    const arrived = new Date(Date.now() - (count - i) * 60_000 - (i + 1 < oldest ? 30 * DAY : 0));
+    return `Received: from a by b (c; d)\r\n\tfor <x@example.test>; ${arrived.toUTCString()}\r\n${message(i + 1)}`;
+  });
+}
+/** Serves the headers, which the plain fake server does not. */
+const withTop = (server: import("./fakeServers").FakePop3, messages: string[]) => {
+  server.onCommand = (line, socket) => {
+    const num = /^TOP (\d+) 0/.exec(line)?.[1];
+    return num ? socket.write(`+OK\r\n${messages[Number(num) - 1].split("\r\n\r\n")[0]}\r\n\r\n.\r\n`) : false;
+  };
+};
+const numbers = (r: { messages: { email: { subject: string } }[] }) => subjects(r).map(s => Number(s.split(" ")[1]));
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const checkedAt = (daysAgo: number) => ({ lastFetched: new Date(Date.now() - daysAgo * DAY).toISOString() });
+
+test("POP3: after an outage, everything since the last check is collected, in rounds", async t => {
+  const mail = mailbox(300, 121);
+  const server = await startPop3(mail);
   t.after(server.close);
-  const checked = { ...account("pop3", server.port), lastFetched: new Date().toISOString() };
-  assert.match((await fetchPop3Emails(checked, undefined, QUICK)).warnings[0].text, /older new ones may be missing/);
-  assert.deepEqual((await fetchPop3Emails(account("pop3", server.port), undefined, QUICK)).warnings, []);
+  withTop(server, mail);
+  const acct = { ...account("pop3", server.port), ...checkedAt(5) };
+  const first = await fetchPop3Emails(acct, undefined, QUICK);
+  assert.deepEqual([numbers(first), first.more], [range(121, 220), true]);
+  assert.match(first.warnings[0].text, /found 130 more/);
+  const second = await fetchPop3Emails(acct, undefined, QUICK);
+  assert.deepEqual([numbers(second), second.more], [range(221, 300), false]);
+  assert.deepEqual(numbers(await fetchPop3Emails(acct, undefined, QUICK)), []);
+});
+
+test("POP3: a connection that drops during a backlog leaves nothing behind", async t => {
+  const mail = mailbox(90);
+  const server = await startPop3(mail);
+  t.after(server.close);
+  withTop(server, mail);
+  const top = server.onCommand!;
+  let isDown = true;
+  server.onCommand = (line, socket) => (isDown && line === "RETR 31" ? (socket.destroy(), true) : top(line, socket));
+  const acct = { ...account("pop3", server.port), ...checkedAt(5) };
+  const first = await fetchPop3Emails(acct, undefined, QUICK);
+  assert.deepEqual(numbers(first), range(1, 30));
+  assert.ok(first.interrupted);
+  isDown = false;
+  assert.deepEqual(numbers(await fetchPop3Emails(acct, undefined, QUICK)), range(31, 90));
+});
+
+test("POP3: after a restart, known mail ends the search", async t => {
+  const mail = mailbox(200);
+  const server = await startPop3(mail);
+  t.after(server.close);
+  withTop(server, mail);
+  let tops = 0;
+  const top = server.onCommand!;
+  server.onCommand = (line, socket) => { if (line.startsWith("TOP")) tops++; return top(line, socket); };
+  const known = new Set(range(1, 200).map(n => `<m${n}@example.test>`));
+  assert.deepEqual(numbers(await fetchPop3Emails({ ...account("pop3", server.port), ...checkedAt(5) }, known, QUICK)), []);
+  assert.equal(tops, 10);
+});
+
+test("POP3: a new account gets only the newest, and a server without headers is reported", async t => {
+  const mail = mailbox(60);
+  const server = await startPop3(mail);
+  t.after(server.close);
+  assert.deepEqual(numbers(await fetchPop3Emails(account("pop3", server.port), undefined, QUICK)), range(11, 60));
+  server.onCommand = (line, socket) => line.startsWith("TOP") && socket.write("-ERR unknown command\r\n");
+  const result = await fetchPop3Emails({ ...account("pop3", server.port), ...checkedAt(5) }, undefined, QUICK);
+  assert.deepEqual(numbers(result), range(11, 60));
+  assert.match(result.warnings[0].text, /may be missing.*unknown command/);
+});
+
+test("IMAP: after an outage, everything since the last check is collected, in rounds", async t => {
+  const raw = range(1, 200).map(n => message(n));
+  const server = await startImapMailbox(raw.map((text, i) => ({ text, arrived: new Date(Date.now() - (i < 40 ? 30 : 2) * DAY) })));
+  t.after(server.close);
+  const acct = { ...account("imap", server.port), ...checkedAt(5) };
+  const known = new Set(["<other@example.test>"]);
+  const first = await fetchImapEmails(acct, known);
+  assert.deepEqual([numbers(first), first.more], [range(41, 140), true]);
+  numbers(first).forEach(n => known.add(`<m${n}@example.test>`));
+  const second = await fetchImapEmails(acct, known);
+  assert.deepEqual([numbers(second), second.more], [range(141, 200), false]);
 });
 
 test("IMAP: downloads messages", async t => {

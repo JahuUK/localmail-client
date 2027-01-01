@@ -83,6 +83,7 @@ export function AboutPanel() {
             "One stalled mail check could stop an account collecting on schedule until LocalMail was restarted",
             "A dropped connection during a mail check could stop the whole app",
             "An email that could not be read or downloaded was skipped without a word. It is now logged, and tried again",
+            "After a long time offline, only the newest 20 to 50 emails of each account were collected. Now everything since the last check is",
             "Scheduled emails were never sent",
             "\"Message sent\" could appear when nothing had been sent",
             "Monthly cloud backups ran constantly instead of once a month",
