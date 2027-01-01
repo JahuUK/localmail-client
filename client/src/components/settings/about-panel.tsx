@@ -26,7 +26,7 @@ function ChangeList({ items }: { items: string[] }) {
 }
 
 export function AboutPanel() {
-  const [openVersions, setOpenVersions] = useState<Set<string>>(new Set(["v0.9.0"]));
+  const [openVersions, setOpenVersions] = useState<Set<string>>(new Set(["v0.9.1"]));
 
   const toggleVersion = (v: string) => {
     setOpenVersions(prev => {
@@ -39,8 +39,40 @@ export function AboutPanel() {
 
   const versions: Version[] = [
     {
-      version: "v0.9.0",
+      version: "v0.9.1",
       label: "Latest",
+      date: "January 2027",
+      summary: "Recover your mail with just your password, open emails without the sender knowing, and logs that help find problems",
+      groups: [
+        {
+          title: "Added",
+          items: [
+            "Backups can be opened with your LocalMail password if you lose the server and its encryption key. Turn it on under Backup",
+            "Pictures are saved when mail arrives, so opening an email no longer tells the sender. You can switch this off under Privacy & security",
+            "Check one account for new mail, or all of them, from the menu above the message list",
+            "A troubleshooting report to share when you need help, with addresses, names and subjects taken out",
+          ],
+        },
+        {
+          title: "Improved",
+          items: [
+            "Logs are kept for 30 days and survive updates, with starts and stops, sign-ins by device, and lost connections from your phone",
+          ],
+        },
+        {
+          title: "Fixed",
+          items: [
+            "After a long time offline, only the newest 20 to 50 emails of each account were collected. Now everything since the last check is",
+            "An email that could not be read or downloaded was skipped without a word. It is now logged, and tried again",
+            "The browser tab could keep showing an unread email after you had read it",
+            "A very long link pushed the buttons of the link warning off the screen",
+          ],
+        },
+      ],
+    },
+    {
+      version: "v0.9.0",
+      label: "",
       date: "December 2026",
       summary: "The biggest update so far: a phone app with notifications, snooze and reminders, undo send, better search, and mail collection and sending you can rely on",
       groups: [
@@ -52,16 +84,11 @@ export function AboutPanel() {
             "Follow-up reminders: be told when nobody has replied to an email you sent",
             "Undo send: 10 seconds to change your mind, or up to 2 minutes if you choose so in Settings",
             "Undo for archive, delete, spam and move",
-            "Pictures are saved when mail arrives, so opening an email no longer tells the sender. You can switch this off under Privacy & security",
             "A signature for each account, which follows the From address",
             "Remember me: stay signed in until you have been away for 30 days, including after updates",
-            "Backups can be opened with your LocalMail password if you lose the server and its encryption key. Turn it on under Backup",
             "A warning when an account stops collecting mail, with the reason and a Check now button",
-            "Check one account for new mail, or all of them, from the menu above the message list",
             "A blue arrow on emails you have replied to",
             "On phones: swipe to archive or delete, and pull down to check for new mail",
-            "Logs are kept for 30 days and survive updates, with starts and stops, sign-ins by device, and lost connections from your phone",
-            "A troubleshooting report to share when you need help, with addresses, names and subjects taken out",
           ],
         },
         {
@@ -83,8 +110,6 @@ export function AboutPanel() {
           items: [
             "One stalled mail check could stop an account collecting on schedule until LocalMail was restarted",
             "A dropped connection during a mail check could stop the whole app",
-            "An email that could not be read or downloaded was skipped without a word. It is now logged, and tried again",
-            "After a long time offline, only the newest 20 to 50 emails of each account were collected. Now everything since the last check is",
             "Scheduled emails were never sent",
             "\"Message sent\" could appear when nothing had been sent",
             "Monthly cloud backups ran constantly instead of once a month",
@@ -361,7 +386,7 @@ export function AboutPanel() {
           <h2 className="text-xl font-semibold text-[#202124]">LocalMail</h2>
           <p className="text-xs text-[#5f6368] mt-0.5">Current version: {versions[0].version}</p>
           <p className="text-sm text-[#3c4043] mt-2 leading-relaxed max-w-[560px]">
-            A locally-hosted email client, inspired by Gmail, with POP3/IMAP/SMTP support. All emails and settings encrypted at rest.
+            A locally-hosted email client, inspired by Gmail, with POP3/IMAP/SMTP support. Emails and saved passwords are encrypted on disk; attachments, saved pictures and other settings are not.
           </p>
         </div>
       </div>
@@ -431,7 +456,7 @@ export function AboutPanel() {
         <Info className="w-4 h-4 text-[#1a73e8] flex-shrink-0 mt-0.5" />
         <div className="text-xs text-[#202124] space-y-0.5">
           <p className="font-medium">Deployment</p>
-          <p className="text-[#5f6368]">LocalMail runs on Linux, Windows, and macOS. A Docker image (<span className="font-mono">jahuuk/localmail-app</span>) is available for containerised deployment with a named volume for persistent, encrypted storage.</p>
+          <p className="text-[#5f6368]">LocalMail runs on Linux, Windows, and macOS. A Docker image (<span className="font-mono">jahuuk/localmail-app</span>) is available for containerised deployment with a named volume that keeps your mail and settings.</p>
         </div>
       </div>
     </div>
