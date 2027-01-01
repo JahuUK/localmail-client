@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  FileText, X, Paperclip, Download, Image, FileIcon, FileSpreadsheet, FileArchive, Eye, ZoomIn,
+  FileText, Paperclip, Download, Image, FileIcon, FileSpreadsheet, FileArchive, Eye, ZoomIn,
   AlertTriangle,
 } from "lucide-react";
 import type { GeneralSettings, EmailAttachment } from "@shared/schema";
@@ -132,23 +132,22 @@ export function AttachmentPreview({ attachments, html, emailId }: { attachments:
 
       {previewAtt && (
         <Dialog open={true} onOpenChange={() => setPreviewAtt(null)}>
-          <DialogContent className="sm:max-w-[90vw] max-h-[90vh] p-0 overflow-hidden" aria-describedby="preview-desc">
+          <DialogContent className="flex flex-col gap-0 sm:max-w-[90vw] max-h-[90dvh] p-0 overflow-hidden" aria-describedby="preview-desc">
             <span id="preview-desc" className="sr-only">Attachment preview</span>
-            <div className="flex items-center justify-between p-3 border-b border-[#e0e0e0] dark:border-[#3c4043]">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-[#202124] dark:text-[#e8eaed]">{previewAtt.filename}</span>
-                <span className="text-xs text-[#5f6368]">{formatFileSize(previewAtt.size)}</span>
+            <div className="flex flex-shrink-0 items-center justify-between gap-2 p-3 pr-12 border-b border-[#e0e0e0] dark:border-[#3c4043]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-sm font-medium text-[#202124] dark:text-[#e8eaed] truncate" title={previewAtt.filename}>{previewAtt.filename}</span>
+                <span className="text-xs text-[#5f6368] flex-shrink-0">{formatFileSize(previewAtt.size)}</span>
               </div>
               <div className="flex items-center gap-1">
                 <a href={`/api/emails/${emailId}/attachments/${previewAtt.id}`} download={previewAtt.filename} className="p-2 rounded hover:bg-[#f1f3f4] dark:hover:bg-[#3c4043] text-[#5f6368]" title="Download"><Download className="w-4 h-4" /></a>
-                <button onClick={() => setPreviewAtt(null)} className="p-2 rounded hover:bg-[#f1f3f4] dark:hover:bg-[#3c4043] text-[#5f6368]"><X className="w-4 h-4" /></button>
               </div>
             </div>
-            <div className="flex items-center justify-center bg-[#202124] min-h-[400px] max-h-[80vh] overflow-auto">
+            <div className="flex items-center justify-center bg-[#202124] min-h-[min(400px,60dvh)] overflow-auto">
               {previewAtt.contentType.startsWith("image/") ? (
-                <img src={`/api/emails/${emailId}/attachments/${previewAtt.id}`} alt={previewAtt.filename} className="max-w-full max-h-[80vh] object-contain" />
+                <img src={`/api/emails/${emailId}/attachments/${previewAtt.id}`} alt={previewAtt.filename} className="max-w-full max-h-[calc(90dvh-4rem)] object-contain" />
               ) : previewAtt.contentType === "application/pdf" ? (
-                <iframe src={`/api/emails/${emailId}/attachments/${previewAtt.id}?preview`} className="w-full h-[80vh]" title={previewAtt.filename} />
+                <iframe src={`/api/emails/${emailId}/attachments/${previewAtt.id}?preview`} className="w-full h-[calc(90dvh-4rem)]" title={previewAtt.filename} />
               ) : null}
             </div>
           </DialogContent>

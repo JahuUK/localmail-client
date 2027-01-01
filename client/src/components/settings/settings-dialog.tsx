@@ -87,7 +87,7 @@ export function SettingsDialog({ open, onOpenChange, openOn }: { open: boolean; 
 
   return (
     <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) setMobileShowContent(false); }}>
-      <DialogContent className="max-w-full sm:max-w-[1060px] h-[100dvh] sm:h-[90vh] p-0 gap-0 rounded-none sm:rounded-lg flex flex-col" aria-describedby={undefined}>
+      <DialogContent className="max-w-full sm:max-w-[1060px] h-[100dvh] max-h-none sm:h-[90vh] overflow-hidden p-0 gap-0 rounded-none sm:rounded-lg flex flex-col" aria-describedby={undefined}>
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <div className="flex flex-1 min-h-0">
 
