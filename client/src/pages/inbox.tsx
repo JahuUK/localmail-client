@@ -24,7 +24,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { FORWARD_CLASS, wrapForwarded } from "@/lib/signature";
+import { FORWARD_CLASS } from "@/lib/signature";
 import brandIcon from "@/assets/localmail.png";
 import { SEND_UNDONE_EVENT } from "@/lib/sendEmail";
 import { ConnectionAlert } from "@/components/mail/connection-alert";
@@ -41,7 +41,7 @@ import { ThreadView } from "@/components/mail/thread-view";
 import { FollowUpBanner } from "@/components/mail/follow-ups";
 import { SnoozeDialog, snoozable } from "@/components/mail/snooze";
 import { formatSnoozeTime } from "@/lib/snooze";
-import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread, arrivalTime } from "@/lib/mail";
+import { type ComposeDefaults, FOLDERS, type ComposeAttachment, groupByThread, movableInThread, readAsDataUrl, arrivalTime } from "@/lib/mail";
 import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
 import { getConnection } from "@/lib/connection";
 import { explainProblem, useCollectionProblems } from "@/lib/collection";
@@ -597,12 +597,7 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
       const draft: Email = await (await apiRequest("GET", `/api/emails/${id}`)).json();
       const attachments = await Promise.all((draft.attachments || []).filter(a => !a.cid).map(async (a): Promise<ComposeAttachment> => {
         const blob = await (await apiRequest("GET", `/api/emails/${id}/attachments/${a.id}`)).blob();
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(blob);
-        });
+        const dataUrl = await readAsDataUrl(blob);
         return { name: a.filename, size: a.size, type: a.contentType, dataUrl, savedId: a.id };
       }));
       const addresses = (list?: { email: string }[]) => (list || []).map(p => p.email).join(", ");
@@ -780,23 +775,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
     } catch (err: any) {
       toast({ title: "Could not open the email", description: err.message, variant: "destructive" });
     }
-  };
-
-  const handleForward = async () => {
-    if (!selectedEmail) return;
-    try {
-      const res = await fetch(`/api/emails/${selectedEmail.id}`, { credentials: "include" });
-      const full = await res.json();
-      const dateStr = format(new Date(selectedEmail.date), "EEE, MMM d, yyyy 'at' h:mm a");
-      const toStr = selectedEmail.to.map((r: any) => `${r.name} &lt;${r.email}&gt;`).join(", ");
-      const fwdHeader = `<br><br>---------- Forwarded message ---------<br>From: ${selectedEmail.sender.name} &lt;${selectedEmail.sender.email}&gt;<br>Date: ${dateStr}<br>Subject: ${selectedEmail.subject}<br>To: ${toStr}<br><br>`;
-      const fwdSubject = selectedEmail.subject.startsWith("Fwd:") ? selectedEmail.subject : `Fwd: ${selectedEmail.subject}`;
-      setComposeDefaults({
-        subject: fwdSubject,
-        body: wrapForwarded(fwdHeader + quotableHtml(full)),
-      });
-      setComposeOpen(true);
-    } catch {}
   };
 
   const handleForwardAsAttachment = async () => {
@@ -1695,7 +1673,6 @@ export default function InboxPage({ user, onLogout }: InboxProps) {
             isUnsubscribing={unsubscribeMutation.isPending}
             onReply={handleReply}
             onReplyAll={handleReplyAll}
-            onForward={handleForward}
             onForwardAsAttachment={handleForwardAsAttachment}
             clockFormat={settings?.clockFormat || "12h"}
             signature={settings?.signature || ""}

@@ -11,7 +11,7 @@ import type { Email, Pop3Account, EmailLabel, GeneralSettings } from "@shared/sc
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
-import { wrapForwarded } from "@/lib/signature";
+import { forwardDefaults } from "@/lib/forward";
 import { RepliedLine } from "@/components/mail/replied";
 import { FollowUpLine } from "@/components/mail/follow-ups";
 import { SnoozeChip, snoozable } from "@/components/mail/snooze";
@@ -43,7 +43,6 @@ export function EmailView({
   isUnsubscribing,
   onReply,
   onReplyAll,
-  onForward,
   onForwardAsAttachment,
   clockFormat,
   signature,
@@ -70,7 +69,6 @@ export function EmailView({
   isUnsubscribing: boolean;
   onReply: () => void;
   onReplyAll: () => void;
-  onForward: () => void;
   onForwardAsAttachment: () => void;
   clockFormat: "12h" | "24h";
   signature: string;
@@ -215,13 +213,7 @@ export function EmailView({
           accountEmail: email.accountEmail,
         };
       } else {
-        const dateStr = escapeHtml(format(new Date(email.date), "EEE, MMM d, yyyy 'at' h:mm a"));
-        const toStr = email.to.map((r: any) => `${escapeHtml(r.name)} &lt;${escapeHtml(r.email)}&gt;`).join(", ");
-        const fwdHeader = `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(email.sender.name)} &lt;${escapeHtml(email.sender.email)}&gt;<br>Date: ${dateStr}<br>Subject: ${escapeHtml(email.subject)}<br>To: ${toStr}<br><br>`;
-        defaults = {
-          subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
-          body: wrapForwarded(fwdHeader + quotableHtml(full)),
-        };
+        defaults = await forwardDefaults(full);
       }
 
       if (replyStyle === "popout") {

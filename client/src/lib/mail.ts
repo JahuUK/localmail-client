@@ -4,8 +4,20 @@ import {
 import { format, isToday, isThisYear } from "date-fns";
 import type { Email } from "@shared/schema";
 
-/** savedId: the id of the file in the saved draft that it was opened from */
-export type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; savedId?: string };
+/**
+ * savedId: the id of the file in the saved draft that it was opened from
+ * forwarded: came along with the forwarded email, so nobody has added it by hand
+ */
+export type ComposeAttachment = { name: string; size: number; type: string; dataUrl: string; savedId?: string; forwarded?: boolean };
+
+export function readAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
 
 /** The server accepts requests up to 50 MB, and files grow by a third on the way there. */
 const MAX_ATTACHMENTS_BYTES = 36 * 1024 * 1024;

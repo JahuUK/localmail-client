@@ -7,7 +7,7 @@ import {
 import { format } from "date-fns";
 import type { Email, EmailLabel, GeneralSettings, MailAccount } from "@shared/schema";
 import { Button } from "@/components/ui/button";
-import { wrapForwarded } from "@/lib/signature";
+import { forwardDefaults } from "@/lib/forward";
 import { AttachmentPreview, FilesNotKeptNote } from "@/components/mail/attachments";
 import { RepliedIcon } from "@/components/mail/replied";
 import { snoozable } from "@/components/mail/snooze";
@@ -194,16 +194,7 @@ export function ThreadView({
     });
   };
 
-  const handleForward = (fullEmail: Email) => {
-    const dateStr = format(new Date(fullEmail.date), "EEE, MMM d, yyyy 'at' h:mm a");
-    const toStr = (fullEmail.to || []).map(t => `${escapeHtml(t.name)} &lt;${escapeHtml(t.email)}&gt;`).join(", ");
-    const fwdHeader = `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(fullEmail.sender.name)} &lt;${escapeHtml(fullEmail.sender.email)}&gt;<br>Date: ${dateStr}<br>Subject: ${escapeHtml(fullEmail.subject)}<br>To: ${toStr}<br><br>`;
-    const fwdSubject = fullEmail.subject.startsWith("Fwd:") ? fullEmail.subject : `Fwd: ${fullEmail.subject}`;
-    onOpenCompose({
-      subject: fwdSubject,
-      body: wrapForwarded(fwdHeader + quotableHtml(fullEmail)),
-    });
-  };
+  const handleForward = async (fullEmail: Email) => onOpenCompose(await forwardDefaults(fullEmail));
 
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[#f6f8fc] dark:bg-[#1f2123]">
