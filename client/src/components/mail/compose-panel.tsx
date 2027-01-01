@@ -11,6 +11,7 @@ import type { Pop3Account } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useBackToClose } from "@/hooks/use-back-to-close";
+import { useFileReading } from "@/hooks/use-file-reading";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { adoptSignature, applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
 import { formatFileSize } from "@/components/mail/attachments";
@@ -44,8 +45,6 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
   };
   // The files that the saved draft has, with their ids there
   const savedFilesRef = useRef(new Map<ComposeAttachment, string>());
-  // Files the browser is still reading, which are not in the list yet
-  const readingRef = useRef<Promise<unknown>>(Promise.resolve());
   const stopSavingRef = useRef(false);
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [inReplyTo, setInReplyTo] = useState<string | undefined>();
@@ -86,31 +85,17 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     }, 150);
   };
 
-  const addAttachment = (file: ComposeAttachment) => {
+  const addAttachment = (file: ComposeAttachment): boolean => {
     const problem = whyFileDoesNotFit(file, attachmentsRef.current);
     if (problem) {
       toast(problem);
-      return;
+      return false;
     }
     userHasEditedRef.current = true;
     changeAttachments(prev => [...prev, file]);
+    return true;
   };
-
-  const processFiles = (files: FileList | File[]) => {
-    const reads = Array.from(files).map(file => new Promise<void>(resolve => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        addAttachment({ name: file.name, size: file.size, type: file.type, dataUrl: reader.result as string });
-        resolve();
-      };
-      reader.onerror = () => {
-        toast({ title: "File not attached", description: `"${file.name}" could not be read.`, variant: "destructive" });
-        resolve();
-      };
-      reader.readAsDataURL(file);
-    }));
-    readingRef.current = Promise.all([readingRef.current, ...reads]);
-  };
+  const { readFiles, filesRead, filesReadyToSend } = useFileReading(addAttachment);
 
   const appliedSignatureRef = useRef<AppliedSignature | null>(null);
   const defaultsAppliedRef = useRef(false);
@@ -312,7 +297,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     setTo(""); setCc(""); setBcc(""); setShowCcBcc(false);
     setSubject(""); setBody("");
     changeAttachments(() => []); setShowFontMenu(false);
-    savedFilesRef.current = new Map(); readingRef.current = Promise.resolve(); stopSavingRef.current = false;
+    savedFilesRef.current = new Map(); stopSavingRef.current = false;
     setDraftId(null); draftIdRef.current = null; setExpanded(false);
     setInReplyTo(undefined); setReferences(undefined);
     setContactSuggestions([]); setActiveContactField(null); setContactQuery("");
@@ -496,7 +481,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
   };
 
   const handleFileAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) processFiles(e.target.files);
+    if (e.target.files) readFiles(e.target.files);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -521,7 +506,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     setSending(true);
     try {
-      await readingRef.current;
+      await filesReadyToSend();
       const draftId = draftIdRef.current;
       const saved = await submitEmail({
         accountId: selectedAccountId,
@@ -569,7 +554,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
     try {
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
       // A reply that was opened and closed again untouched isn't worth a draft
-      await readingRef.current;
+      await filesRead();
       const hasFiles = attachmentsRef.current.length > 0;
       if ((hasContent || hasFiles || savedFilesRef.current.size > 0) && (userHasEditedRef.current || hasFiles)) {
         if (!(await saveDraft())) {
@@ -630,7 +615,7 @@ export function ComposePanel({ open, onClose, signature: defaultSignature, defau
       data-testid="compose-panel"
       onDragOver={e => { e.preventDefault(); setIsDragOver(true); }}
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDragOver(false); }}
-      onDrop={e => { e.preventDefault(); setIsDragOver(false); if (e.dataTransfer.files.length > 0) processFiles(e.dataTransfer.files); }}
+      onDrop={e => { e.preventDefault(); setIsDragOver(false); if (e.dataTransfer.files.length > 0) readFiles(e.dataTransfer.files); }}
     >
       {isDragOver && (
         <div className="absolute inset-0 z-10 bg-[#e8f0fe]/80 flex items-center justify-center rounded-xl pointer-events-none border-2 border-[#1a73e8]">

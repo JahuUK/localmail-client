@@ -15,7 +15,7 @@ import { wrapForwarded } from "@/lib/signature";
 import { RepliedLine } from "@/components/mail/replied";
 import { FollowUpLine } from "@/components/mail/follow-ups";
 import { SnoozeChip, snoozable } from "@/components/mail/snooze";
-import { AttachmentPreview } from "@/components/mail/attachments";
+import { AttachmentPreview, FilesNotKeptNote } from "@/components/mail/attachments";
 import { InlineReplyComposer } from "@/components/mail/inline-reply-composer";
 import { LabelPopover } from "@/components/mail/label-controls";
 import { EmailBody } from "@/components/mail/email-body";
@@ -614,6 +614,7 @@ export function EmailView({
           {fullEmail.attachments && fullEmail.attachments.length > 0 && (
             <AttachmentPreview attachments={fullEmail.attachments} html={html} emailId={email.id} />
           )}
+          <FilesNotKeptNote email={fullEmail} />
 
           {/* Reply / Forward buttons or Inline Composer */}
           {inlineReplyMode && inlineReplyDefaults ? (

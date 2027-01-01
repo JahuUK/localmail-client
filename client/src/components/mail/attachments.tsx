@@ -4,7 +4,7 @@ import {
   FileText, Paperclip, Download, Image, FileIcon, FileSpreadsheet, FileArchive, Eye, ZoomIn,
   AlertTriangle,
 } from "lucide-react";
-import type { GeneralSettings, EmailAttachment } from "@shared/schema";
+import type { Email, GeneralSettings, EmailAttachment } from "@shared/schema";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { separateAttachments } from "@/lib/emailHtml";
 import { useBackToClose } from "@/hooks/use-back-to-close";
@@ -154,5 +154,18 @@ export function AttachmentPreview({ attachments, html, emailId }: { attachments:
         </Dialog>
       )}
     </div>
+  );
+}
+
+/**
+ * Explains why an email sent by an old version shows no files. Those versions sent
+ * the files but stored no copy. Emails they sent have neither of these two ids.
+ */
+export function FilesNotKeptNote({ email }: { email: Email }) {
+  if (email.sendStatus !== "sent" || email.sendAccountId || email.sentMessageId || email.attachments?.length) return null;
+  return (
+    <p className="mt-6 text-xs text-[#5f6368]" data-testid="note-files-not-kept">
+      This email was sent before LocalMail kept copies of sent files. Any files attached to it went out with it, but can't be shown here.
+    </p>
   );
 }
