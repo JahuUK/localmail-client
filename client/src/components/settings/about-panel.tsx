@@ -55,6 +55,7 @@ export function AboutPanel() {
             "Pictures are saved when mail arrives, so opening an email no longer tells the sender. You can switch this off under Privacy & security",
             "A signature for each account, which follows the From address",
             "Remember me: stay signed in until you have been away for 30 days, including after updates",
+            "Backups can be opened with your LocalMail password if you lose the server and its encryption key. Turn it on under Backup",
             "A warning when an account stops collecting mail, with the reason and a Check now button",
             "Check one account for new mail, or all of them, from the menu above the message list",
             "A blue arrow on emails you have replied to",

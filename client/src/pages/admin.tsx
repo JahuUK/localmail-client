@@ -43,8 +43,13 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
       const res = await apiRequest("POST", `/api/admin/users/${userId}/reset-password`, { password });
       return res.json();
     },
-    onSuccess: () => {
-      toast({ title: "Password reset successfully" });
+    onSuccess: (data: { recoveryPaused?: boolean }) => {
+      toast({
+        title: "Password reset successfully",
+        description: data.recoveryPaused
+          ? "The new password is too short to protect backups, so they still open with the old one. A longer password fixes that."
+          : undefined,
+      });
       setResetUserId(null);
       setNewPassword("");
       setConfirmPassword("");

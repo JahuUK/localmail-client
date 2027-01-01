@@ -96,7 +96,8 @@ Emails and the passwords for your mail accounts and cloud backups are encrypted 
 
 Download or restore a backup under Settings, Backup, or schedule one to cloud storage there.
 
-- **Keep a separate copy of your `ENCRYPTION_KEY`** (or `data/.encryption-key`). Without it, your emails can't be read and a backup can't be restored.
+- **Turn on "Open backups with your password"** there. If you lose the server, install LocalMail on a new one, restore a backup and enter the password you had when it was made. Keep your backups somewhere other than that server.
+- Otherwise, **keep a separate copy of your `ENCRYPTION_KEY`** (or `data/.encryption-key`). Backups made without the option above can't be restored without it.
 - A restore replaces your current mailbox straight away. The old one is kept in `data/before-restore/` until the next restore.
 - Unsent and scheduled emails in a backup are held for you to check, as they may already have been sent.
 

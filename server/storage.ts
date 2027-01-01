@@ -1,4 +1,4 @@
-import { type Email, type InsertEmail, type MailAccount, type InsertMailAccount, type User, type InsertUser, type EmailLabel, type InsertLabel, type GeneralSettings, type CustomFolder, type InsertCustomFolder, type EmailRule, type InsertEmailRule, type BackupConfig } from "@shared/schema";
+import { type Email, type InsertEmail, type MailAccount, type InsertMailAccount, type User, type InsertUser, type EmailLabel, type InsertLabel, type GeneralSettings, type CustomFolder, type InsertCustomFolder, type EmailRule, type InsertEmailRule, type BackupConfig, type BackupRecovery } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync, renameSync, readdirSync, unlinkSync, rmSync } from "fs";
 import { dirname, join } from "path";
@@ -123,6 +123,16 @@ export async function rehashIfNeeded(password: string, currentHash: string): Pro
     return hashPassword(password);
   }
   return null;
+}
+
+/** Encrypts text with this server's key, the way everything in the data folder is. */
+export const encryptStored = encryptString;
+
+/** The text of a stored value, or undefined if this server's key does not open it. */
+export function decryptStored(value: string): string | undefined {
+  if (!isEncryptedFile(value)) return value;
+  const text = decryptString(value);
+  return text === value ? undefined : text;
 }
 
 /** Whether a stored email file can be read with the current encryption key. */
@@ -1532,6 +1542,13 @@ export class GlobalStorage {
     this.users.set(userId, user);
     this.persistUsers();
     return true;
+  }
+
+  setUserRecovery(userId: string, recovery: BackupRecovery): void {
+    const user = this.users.get(userId);
+    if (!user) return;
+    user.recovery = recovery;
+    this.persistUsers();
   }
 
   async deleteUser(userId: string): Promise<boolean> {
