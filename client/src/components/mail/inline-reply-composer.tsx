@@ -9,6 +9,7 @@ import type { Email, Pop3Account } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { applySignature, resolveSignature, type AppliedSignature } from "@/lib/signature";
+import { useFileReading } from "@/hooks/use-file-reading";
 import { formatFileSize } from "@/components/mail/attachments";
 import { FollowUpPicker, useFollowUpChoice } from "@/components/mail/follow-ups";
 import { ChipInput } from "@/components/mail/chip-input";
@@ -70,22 +71,17 @@ export function InlineReplyComposer({
     }, 200);
   };
 
-  const processFiles = (files: FileList | File[]) => {
-    Array.from(files).forEach(file => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const added = { name: file.name, size: file.size, type: file.type, dataUrl: reader.result as string };
-        const problem = whyFileDoesNotFit(added, attachmentsRef.current);
-        if (problem) {
-          toast(problem);
-          return;
-        }
-        attachmentsRef.current = [...attachmentsRef.current, added];
-        setAttachments(attachmentsRef.current);
-      };
-      reader.readAsDataURL(file);
-    });
+  const addAttachment = (file: ComposeAttachment): boolean => {
+    const problem = whyFileDoesNotFit(file, attachmentsRef.current);
+    if (problem) {
+      toast(problem);
+      return false;
+    }
+    attachmentsRef.current = [...attachmentsRef.current, file];
+    setAttachments(attachmentsRef.current);
+    return true;
   };
+  const { readFiles, filesRead, filesReadyToSend } = useFileReading(addAttachment);
 
   // Pre-select once: the accounts are refreshed regularly, which must not undo the user's choice
   const accountChosenRef = useRef(false);
@@ -275,7 +271,7 @@ export function InlineReplyComposer({
   };
 
   const handleFileAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) processFiles(e.target.files);
+    if (e.target.files) readFiles(e.target.files);
     e.target.value = "";
   };
 
@@ -328,6 +324,7 @@ export function InlineReplyComposer({
     }
     setSending(true);
     try {
+      await filesReadyToSend();
       const saved = await submitEmail({
         accountId: selectedAccountId,
         to,
@@ -338,7 +335,7 @@ export function InlineReplyComposer({
         inReplyTo: defaults.inReplyTo || undefined,
         references: defaults.references || undefined,
         followUpDays: followUp.days,
-        attachments: attachments.length > 0 ? attachments : undefined,
+        attachments: attachmentsRef.current.length > 0 ? attachmentsRef.current : undefined,
       });
       reportSendResult(saved.id, saved.undoSeconds);
       onClose();
@@ -350,7 +347,7 @@ export function InlineReplyComposer({
   };
 
   const getCurrentState = () => ({
-    to, cc, bcc, subject, body, attachments,
+    to, cc, bcc, subject, body, attachments: attachmentsRef.current,
     inReplyTo: defaults.inReplyTo,
     references: defaults.references,
     accountEmail: defaults.accountEmail,
@@ -368,7 +365,7 @@ export function InlineReplyComposer({
       data-testid="inline-reply-composer"
       onDragOver={e => { e.preventDefault(); setIsDragOver(true); }}
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDragOver(false); }}
-      onDrop={e => { e.preventDefault(); setIsDragOver(false); if (e.dataTransfer.files.length > 0) processFiles(e.dataTransfer.files); }}
+      onDrop={e => { e.preventDefault(); setIsDragOver(false); if (e.dataTransfer.files.length > 0) readFiles(e.dataTransfer.files); }}
     >
       {isDragOver && (
         <div className="absolute inset-0 z-10 bg-[#e8f0fe]/80 flex items-center justify-center rounded-2xl pointer-events-none">
@@ -382,7 +379,7 @@ export function InlineReplyComposer({
         </span>
         <div className="flex items-center gap-0.5">
           <button
-            onClick={() => onPopOut(getCurrentState())}
+            onClick={async () => { await filesRead(); onPopOut(getCurrentState()); }}
             className="p-1.5 rounded hover:bg-[#e0e0e0] transition-colors"
             title="Pop out reply"
             data-testid="button-inline-popout"

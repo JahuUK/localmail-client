@@ -8,7 +8,7 @@ import { format } from "date-fns";
 import type { Email, EmailLabel, GeneralSettings, MailAccount } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { wrapForwarded } from "@/lib/signature";
-import { AttachmentPreview } from "@/components/mail/attachments";
+import { AttachmentPreview, FilesNotKeptNote } from "@/components/mail/attachments";
 import { RepliedIcon } from "@/components/mail/replied";
 import { snoozable } from "@/components/mail/snooze";
 import { EmailBody } from "@/components/mail/email-body";
@@ -100,6 +100,7 @@ function ThreadEmailCard({
               )}
               <EmailBody email={fullEmail} onCompose={onCompose} />
               {fullEmail.attachments && <AttachmentPreview attachments={fullEmail.attachments} html={emailHtml(fullEmail)} emailId={email.id} />}
+              <FilesNotKeptNote email={fullEmail} />
               <div className="mt-5 flex gap-2 flex-wrap">
                 <Button size="sm" variant="outline" className="rounded-full px-4 h-8 text-[#3c4043] border-[#dadce0] hover:bg-[#f1f3f4]" onClick={() => onReply(fullEmail)} data-testid={`thread-reply-${email.id}`}>
                   <Reply className="h-3.5 w-3.5 mr-1.5" />Reply
